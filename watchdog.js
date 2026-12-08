@@ -19,6 +19,7 @@ const { simulateInstallCommand, aptInstallPlan, updateServices } = require('./ap
 const { runSyncCheck } = require('./fluxd_chain');
 const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const { createUpdateRequest, updateDue } = require('./update_request');
+const { rootArgs, GRACE_S } = require('./root_command');
 const { updateFluxOs } = require('./fluxos_install');
 
 const execFilePromise = promisify(execFile);
@@ -39,7 +40,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 async function runCommand(userCmd, options = {}) {
   const res = { error: null, stdout: '', stderr: '' };
-  const { runAsRoot, logError = true, params = [], cwd, env, ...execOptions } = options;
+  const {
+    runAsRoot,
+    preserveEnv = false,
+    logError = true,
+    params = [],
+    cwd,
+    env,
+    ...execOptions
+  } = options;
 
   // Default max of 15 minutes
   if (!Object.prototype.hasOwnProperty.call(execOptions, 'timeout')) {
@@ -60,9 +69,12 @@ async function runCommand(userCmd, options = {}) {
   }
 
   let cmd;
-  const cmdParams = [...params];
+  let cmdParams = [...params];
   if (runAsRoot) {
-    cmdParams.unshift(userCmd);
+    // Root stops the command at the limit (root_command.js); this process's own timeout is
+    // the backstop, past root's grace period.
+    cmdParams = rootArgs([userCmd, ...params], execOptions.timeout, { preserveEnv });
+    execOptions.timeout += (GRACE_S + 5) * 1000;
     cmd = 'sudo';
   } else {
     cmd = userCmd;
@@ -105,10 +117,13 @@ async function runCommand(userCmd, options = {}) {
 async function runShellCommand(command, options = {}) {
   const { timeout = 900000, runAsRoot = false } = options;
 
-  const cmd = runAsRoot ? 'sudo' : 'sh';
-  const params = runAsRoot ? ['-E', 'sh', '-c', command] : ['-c', command];
-
-  return runCommand(cmd, { params, timeout, logError: false });
+  return runCommand('sh', {
+    params: ['-c', command],
+    runAsRoot,
+    preserveEnv: runAsRoot,
+    timeout,
+    logError: false,
+  });
 }
 
 console.log(`Watchdog ${packageVersion} Starting...`);
@@ -1223,7 +1238,7 @@ async function flux_check() {
   // --no-block: fluxos is a notify unit, so its start returns only once FluxOS
   // and every unit it is ordered after have reported ready.
   const fluxOsRestartCmd = isArcane
-    ? 'sudo systemctl restart --no-block fluxos.service'
+    ? 'systemctl restart --no-block fluxos.service'
     : 'pm2 restart flux';
 
   const fluxbenchLogPath = isArcane
@@ -1271,8 +1286,10 @@ async function flux_check() {
       '============================================================[' + inactive_counter + ']',
     );
     if (inactive_counter > 6) {
-      if (!isArcane) await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-      await runShellCommand(`sudo systemctl start --no-block ${fluxdServiceName}`, {
+      if (!isArcane)
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+      await runShellCommand(`systemctl start --no-block ${fluxdServiceName}`, {
+        runAsRoot: true,
         timeout: 30000,
       });
       inactive_counter = 0;
@@ -1489,13 +1506,25 @@ async function flux_check() {
       if (isArcane) {
         // fluxos.service requires fluxbenchd.service, so FluxOS is down whenever
         // fluxbenchd has been stopped, and starting fluxbenchd does not start it.
-        await runShellCommand(`sudo systemctl restart ${fluxbenchServiceName}`, { timeout: 30000 });
-        await runShellCommand('sudo systemctl start --no-block fluxos.service', { timeout: 30000 });
+        await runShellCommand(`systemctl restart ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
+        await runShellCommand('systemctl start --no-block fluxos.service', {
+          runAsRoot: true,
+          timeout: 30000,
+        });
       } else {
-        await runShellCommand(`sudo systemctl stop ${fluxbenchServiceName}`, { timeout: 30000 });
+        await runShellCommand(`systemctl stop ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
         await sleep(2 * 1_000);
-        await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-        await runShellCommand(`sudo systemctl start ${fluxbenchServiceName}`, { timeout: 30000 });
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+        await runShellCommand(`systemctl start ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
       }
       console.log(data_time_utc + ' => Flux benchmark restarting...');
       await discord_hook(
@@ -1635,7 +1664,7 @@ async function flux_check() {
 
         if (typeof action == 'undefined' || action == '1') {
           if (disc_count == 2) {
-            await runShellCommand(fluxOsRestartCmd, { timeout: 30000 });
+            await runShellCommand(fluxOsRestartCmd, { runAsRoot: isArcane, timeout: 30000 });
             await sleep(2 * 1_000);
             console.log(data_time_utc + ' => FluxOS restarting...');
             await discord_hook(
@@ -1816,10 +1845,15 @@ async function flux_check() {
     }
 
     if (typeof action == 'undefined' || action == '1') {
-      await runShellCommand(`sudo systemctl stop ${fluxdServiceName}`, { timeout: 30000 });
+      await runShellCommand(`systemctl stop ${fluxdServiceName}`, {
+        runAsRoot: true,
+        timeout: 30000,
+      });
       await sleep(2 * 1_000);
-      if (!isArcane) await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-      await runShellCommand(`sudo systemctl start --no-block ${fluxdServiceName}`, {
+      if (!isArcane)
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+      await runShellCommand(`systemctl start --no-block ${fluxdServiceName}`, {
+        runAsRoot: true,
         timeout: 30000,
       });
       console.log(data_time_utc + ' => Flux daemon restarting...');
@@ -1875,7 +1909,7 @@ async function flux_check() {
     if (mongod_counter < 3) {
       if (typeof action == 'undefined' || action == '1') {
         console.log(data_time_utc + ' => MongoDB restarting...');
-        await runShellCommand('sudo systemctl restart mongod', { timeout: 30000 });
+        await runShellCommand('systemctl restart mongod', { runAsRoot: true, timeout: 30000 });
         await discord_hook(
           'MongoDB restarted!',
           web_hook_url,
