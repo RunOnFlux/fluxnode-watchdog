@@ -21,6 +21,7 @@ const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const { createUpdateRequest, updateDue } = require('./update_request');
 const { rootArgs, GRACE_S } = require('./root_command');
 const { updateFluxOs } = require('./fluxos_install');
+const updateHold = require('./update_hold');
 
 const execFilePromise = promisify(execFile);
 
@@ -141,6 +142,7 @@ const fluxOsConfigPath = path.join(fluxOsRootDir, 'config/userconfig.js');
 // next cycle reads its state anyway.
 const fluxdServiceName = isArcane ? 'fluxd.service' : 'zelcash.service';
 const historyFilePath = path.join(__dirname, 'history.json');
+const fluxOsUpdateHoldPath = path.join(__dirname, 'fluxos_update_hold.json');
 
 let arcaneVersionHistory = '';
 let arcaneVersionHumanHistory = '';
@@ -1008,17 +1010,22 @@ async function auto_update() {
         const { stdout: behind } = await runShellCommand(`${git} rev-list --count HEAD..@{u}`, {
           timeout: 5000,
         });
+        const { stdout: target } = await runShellCommand(`${git} rev-parse @{u}`, {
+          timeout: 5000,
+        });
+        const heldUntil = updateHold.heldUntil(fluxOsUpdateHoldPath, target.trim());
         if (fetchError || !(Number(behind.trim()) > 0)) {
           console.log(
             fetchError
               ? 'FluxOS update skipped: fetch failed'
               : 'FluxOS update skipped: nothing new on this branch',
           );
+        } else if (heldUntil) {
+          console.log(
+            `FluxOS update skipped: ${target.trim()} failed on this node; it is tried again after ${new Date(heldUntil).toISOString()}`,
+          );
         } else {
           component_update = 1;
-          const { stdout: target } = await runShellCommand(`${git} rev-parse @{u}`, {
-            timeout: 5000,
-          });
           console.log(`Installing FluxOS ${target.trim()} dependencies beside the running one`);
           const result = await updateFluxOs({
             fluxOsRootDir,
@@ -1031,6 +1038,11 @@ async function auto_update() {
           if (result.outcome !== 'updated') {
             console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
             if (result.output) console.log(result.output);
+          }
+          try {
+            updateHold.recordOutcome(fluxOsUpdateHoldPath, target.trim(), result.outcome);
+          } catch (holdError) {
+            console.log(`FluxOS update outcome not remembered: ${holdError.message}`);
           }
           await sleep(20 * 1_000);
           const zelflux_lv = (
