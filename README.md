@@ -54,7 +54,7 @@ module.exports = {
 * Auto restart benchmark when "failed" or "taoster"
 * Auto restart when eps drop belown minim. limit for tier
 * Auto restart MongoDB when crash
-* Auto-update supported: a check every 1 to 4 hours, retried within minutes when GitHub does not answer, or at once when asked: `pm2 sendSignal SIGUSR2 watchdog`
+* Auto-update supported: a check every 1 to 4 hours, retried within minutes when GitHub does not answer, or at once when asked on a legacy node: `pm2 sendSignal SIGUSR2 watchdog`
 * KDA node monitoring and fixer
 * Logs in real time => type "pm2 monit" and select "watchdog"  
 * Log file with error events (~/watchdog/watchdog_error.log)
