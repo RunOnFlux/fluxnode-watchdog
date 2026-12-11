@@ -393,3 +393,55 @@ test('a commit whose package.json names no version leaves FluxOS untouched', asy
   assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
   assert.strictEqual(marker(root), '1.0.0');
 });
+
+test('a stop that fails moves nothing and starts FluxOS again', async () => {
+  const { base, root, before, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop: async () => {
+      events.push('stop');
+      return { error: new Error('Command failed: systemctl stop fluxos.service') };
+    },
+    start,
+    answersWith: async () => true,
+  });
+  assert.deepStrictEqual(result, {
+    outcome: 'not-stopped',
+    reason: 'FluxOS did not stop: Command failed: systemctl stop fluxos.service',
+  });
+  assert.deepStrictEqual(events, ['stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
+  assert.strictEqual(fs.existsSync(stageDirFor(root)), false);
+  assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
+});
+
+test('a stop that fails before the rollback leaves the new version with its own modules', async () => {
+  const { base, root, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, start } = recorder();
+  let stops = 0;
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop: async () => {
+      events.push('stop');
+      stops += 1;
+      return stops === 2 ? { error: new Error('timed out') } : {};
+    },
+    start,
+    answersWith: async () => false,
+  });
+  assert.deepStrictEqual(result, {
+    outcome: 'rollback-failed',
+    reason: 'FluxOS 2.0.0 did not answer and did not stop for the rollback: timed out',
+  });
+  assert.deepStrictEqual(events, ['stop', 'start', 'stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), commit);
+  assert.strictEqual(marker(root), '2.0.0');
+});
