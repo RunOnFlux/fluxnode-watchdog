@@ -21,6 +21,7 @@ const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const { createUpdateRequest, updateDue } = require('./update_request');
 const { rootArgs, GRACE_S } = require('./root_command');
 const { updateFluxOs } = require('./fluxos_install');
+const { installedModules } = require('./installed_modules');
 const updateHold = require('./update_hold');
 
 const execFilePromise = promisify(execFile);
@@ -983,8 +984,68 @@ async function auto_update() {
       console.log(' ');
     }
   }
+  // Installs a FluxOS commit's packages beside the running FluxOS and moves to the commit; a
+  // commit whose update stopped FluxOS and failed is remembered.
+  const installFluxOsCommit = async (commit) => {
+    const result = await updateFluxOs({
+      fluxOsRootDir,
+      commit,
+      npmArgs: fluxOsNpmArgs,
+      // Past systemd's 90 s stop timeout: the swap waits until FluxOS has exited.
+      stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
+      start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
+      answersWith: fluxOsAnswersWith,
+      answersNow: async () => fluxOsAnswers(await fluxOsVersionUrl()),
+    });
+    if (result.outcome !== 'updated') {
+      console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
+      if (result.output) console.log(result.output);
+    }
+    try {
+      updateHold.recordOutcome(fluxOsUpdateHoldPath, commit, result.outcome);
+    } catch (holdError) {
+      console.log(`FluxOS update outcome not remembered: ${holdError.message}`);
+    }
+    return result;
+  };
+
+  // Packages that do not match the checkout's lock are installed again for the commit it is on.
+  const repairFluxOsModules = async () => {
+    const installed = installedModules(fluxOsRootDir);
+    if (installed.state === 'match') return;
+    if (installed.state === 'unknown') {
+      console.log(`FluxOS packages not checked against its lock: ${installed.reason}`);
+      return;
+    }
+    const { stdout: head, error: headError } = await runShellCommand(
+      `git -C ${fluxOsRootDir} rev-parse HEAD`,
+      { timeout: 5000 },
+    );
+    if (headError) {
+      console.log(
+        `FluxOS packages do not match its lock, and its commit is unread: ${installed.reason}`,
+      );
+      return;
+    }
+    const commit = head.trim();
+    const heldUntil = updateHold.heldUntil(fluxOsUpdateHoldPath, commit);
+    if (heldUntil) {
+      console.log(
+        `FluxOS packages do not match its lock; ${commit} failed on this node and is tried again after ${new Date(heldUntil).toISOString()}`,
+      );
+      return;
+    }
+    console.log(
+      `FluxOS packages do not match its lock (${installed.reason}): installing ${commit}'s beside the running one`,
+    );
+    component_update = 1;
+    const result = await installFluxOsCommit(commit);
+    if (result.outcome === 'updated') console.log('FluxOS packages repaired.');
+  };
+
   // FluxOS auto-update (always enabled for non-Arcane, config-dependent for Arcane)
   if (!isArcane || config.zelflux_update == '1') {
+    let fluxOsUpdateTried = false;
     const { stdout: zelflux_remote_version } = await runShellCommand(
       "curl -sS -m 5 https://raw.githubusercontent.com/RunOnFlux/flux/master/package.json | jq -r '.version'",
       { timeout: 7000 },
@@ -1028,26 +1089,9 @@ async function auto_update() {
           );
         } else {
           component_update = 1;
+          fluxOsUpdateTried = true;
           console.log(`Installing FluxOS ${target.trim()} dependencies beside the running one`);
-          const result = await updateFluxOs({
-            fluxOsRootDir,
-            commit: target.trim(),
-            npmArgs: fluxOsNpmArgs,
-            // Past systemd's 90 s stop timeout: the swap waits until FluxOS has exited.
-            stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
-            start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
-            answersWith: fluxOsAnswersWith,
-            answersNow: async () => fluxOsAnswers(await fluxOsVersionUrl()),
-          });
-          if (result.outcome !== 'updated') {
-            console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
-            if (result.output) console.log(result.output);
-          }
-          try {
-            updateHold.recordOutcome(fluxOsUpdateHoldPath, target.trim(), result.outcome);
-          } catch (holdError) {
-            console.log(`FluxOS update outcome not remembered: ${holdError.message}`);
-          }
+          await installFluxOsCommit(target.trim());
           await sleep(20 * 1_000);
           const zelflux_lv = (
             await runShellCommand(`jq -r '.version' ${fluxOsPkgFile}`, { timeout: 30000 })
@@ -1081,6 +1125,7 @@ async function auto_update() {
         console.log(' ');
       }
     }
+    if (!fluxOsUpdateTried) await repairFluxOsModules();
   }
   await checkCloudUI();
   // FluxCloud UI version check (only if CloudUI is installed). A CloudUI without its

@@ -491,3 +491,52 @@ test('a FluxOS that answered before the update and not after is rolled back', as
   assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
   assert.strictEqual(marker(root), '1.0.0');
 });
+
+test('a staged swap that fails leaves the code where it was, even when git then fails', async () => {
+  const { base, root, before, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, start } = recorder();
+  // git fails from the moment a merge completes, as a disk that fills during it would.
+  const hook = path.join(root, '.git', 'hooks', 'post-merge');
+  fs.writeFileSync(hook, `#!/bin/sh\ntouch "${path.join(root, '.git', 'index.lock')}"\n`, {
+    mode: 0o755,
+  });
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop: async () => {
+      events.push('stop');
+      fs.rmSync(path.join(stageDirFor(root), 'node_modules'), { recursive: true });
+    },
+    start,
+    answersWith: async () => true,
+  });
+  assert.strictEqual(result.outcome, 'checkout-failed');
+  assert.deepStrictEqual(events, ['stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
+});
+
+test('an update to the commit the checkout is on reinstalls its packages', async () => {
+  const { base, root, before } = checkout();
+  fs.writeFileSync(path.join(root, 'node_modules', 'marker'), 'stale');
+  const { npm } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit: before,
+    npm,
+    stop,
+    start,
+    answersWith: async (version) => {
+      events.push(`answers ${version}`);
+      return true;
+    },
+  });
+  assert.deepStrictEqual(result, { outcome: 'updated' });
+  assert.deepStrictEqual(events, ['stop', 'start', 'answers 1.0.0']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
+  assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
+});
