@@ -120,6 +120,23 @@ test('staging drops a previous node_modules left beside the checkout', async () 
   assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
 });
 
+test("npm stays on IPv4, with the node's own NODE_OPTIONS kept", async () => {
+  const { base, root, commit } = checkout();
+  const seen = path.join(base, 'node_options');
+  const { npm } = fakeNpm(base, `echo "$NODE_OPTIONS" > ${seen}`);
+  const result = await stageModules({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=512' },
+  });
+  assert.deepStrictEqual(result, { ok: true });
+  assert.strictEqual(
+    fs.readFileSync(seen, 'utf8').trim(),
+    '--max-old-space-size=512 --dns-result-order=ipv4first --no-network-family-autoselection',
+  );
+});
+
 test('stages with npm install when the commit has no lock', async () => {
   const { base, root, commit } = checkout({ withLock: false });
   const { npm, log } = fakeNpm(base);
