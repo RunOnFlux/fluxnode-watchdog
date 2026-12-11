@@ -1031,7 +1031,8 @@ async function auto_update() {
             fluxOsRootDir,
             commit: target.trim(),
             npmArgs: fluxOsNpmArgs,
-            stop: () => runShellCommand(fluxOsStopCmd, { timeout: 30000 }),
+            // Past systemd's 90 s stop timeout: the swap waits until FluxOS has exited.
+            stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
             start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
             answersWith: fluxOsAnswersWith,
           });
