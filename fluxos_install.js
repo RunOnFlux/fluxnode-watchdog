@@ -302,7 +302,10 @@ async function updateFluxOs({
     });
     if (swapped.stopError) {
       fs.rmSync(stageDirFor(fluxOsRootDir), { recursive: true, force: true });
-      return { outcome: 'not-stopped', reason: `FluxOS did not stop: ${swapped.stopError.message}` };
+      return {
+        outcome: 'not-stopped',
+        reason: `FluxOS did not stop: ${swapped.stopError.message}`,
+      };
     }
     if (!swapped.ok) return { outcome: 'checkout-failed', reason: swapped.reason };
 
