@@ -445,3 +445,49 @@ test('a stop that fails before the rollback leaves the new version with its own 
   assert.strictEqual(git(root, 'rev-parse', 'HEAD'), commit);
   assert.strictEqual(marker(root), '2.0.0');
 });
+
+test('a FluxOS that did not answer before the update keeps the new version', async () => {
+  const { base, root, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop,
+    start,
+    answersNow: async () => false,
+    answersWith: async () => false,
+  });
+  assert.deepStrictEqual(result, {
+    outcome: 'not-answering',
+    reason:
+      'FluxOS 1.0.0 did not answer before the update, and 2.0.0, kept, has not answered either',
+  });
+  assert.deepStrictEqual(events, ['stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), commit);
+  assert.strictEqual(marker(root), '2.0.0');
+  assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
+});
+
+test('a FluxOS that answered before the update and not after is rolled back', async () => {
+  const { base, root, before, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop,
+    start,
+    answersNow: async () => {
+      events.push('answers now');
+      return true;
+    },
+    answersWith: async () => false,
+  });
+  assert.strictEqual(result.outcome, 'rolled-back');
+  assert.deepStrictEqual(events, ['answers now', 'stop', 'start', 'stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
+});

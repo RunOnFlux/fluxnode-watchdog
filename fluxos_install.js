@@ -8,8 +8,8 @@
  * beside the checkout so the renames stay on one filesystem and never show in its git status.
  *
  * A checkout with commits of its own, a commit whose package.json names no version, or a
- * staging install that fails or times out, leaves FluxOS untouched. A FluxOS that does not
- * answer with the new version in time is rolled back: the checkout returns to its commit,
+ * staging install that fails or times out, leaves FluxOS untouched. A FluxOS that answered
+ * before the update and does not answer with the new version in time is rolled back: the checkout returns to its commit,
  * the previous `node_modules` is renamed back, and the old version is started. Nothing is moved
  * unless the stop succeeded, and whatever fails while FluxOS is stopped, it is started again.
  */
@@ -208,11 +208,13 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {() => Promise<void>} options.start - Starts FluxOS.
  * @param {(version: string) => Promise<boolean>} options.answersWith - Waits until FluxOS
  *   answers with this version, and says whether it did.
+ * @param {() => Promise<boolean>} [options.answersNow] - Whether FluxOS answers now, with any
+ *   version. A FluxOS that did not answer before the update is not rolled back.
  * @param {string[]} [options.npmArgs]
  * @param {string} [options.npm]
  * @param {number} [options.stageTimeoutMs]
  * @returns {Promise<{outcome: 'updated'|'not-fast-forward'|'not-staged'|'checkout-failed'|
- *   'not-stopped'|'rolled-back'|'rollback-failed',
+ *   'not-stopped'|'not-answering'|'rolled-back'|'rollback-failed',
  *   reason?: string, output?: string}>}
  */
 async function updateFluxOs({
@@ -221,6 +223,7 @@ async function updateFluxOs({
   stop,
   start,
   answersWith,
+  answersNow = async () => true,
   npmArgs = [],
   npm = 'npm',
   stageTimeoutMs = STAGE_TIMEOUT_MS,
@@ -255,6 +258,7 @@ async function updateFluxOs({
     fs.readFileSync(path.join(fluxOsRootDir, 'package.json'), 'utf8'),
   ).version;
 
+  const answeredBefore = await answersNow();
   const swapped = await whileStopped({ stop, start }, async () => {
     try {
       await checkoutCommit(fluxOsRootDir, commit);
@@ -282,6 +286,14 @@ async function updateFluxOs({
   if (await answersWith(version)) {
     fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
     return { outcome: 'updated' };
+  }
+  // The previous version is no better: the new one, which may be the fix, is kept.
+  if (!answeredBefore) {
+    fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
+    return {
+      outcome: 'not-answering',
+      reason: `FluxOS ${previousVersion} did not answer before the update, and ${version}, kept, has not answered either`,
+    };
   }
 
   // The previous modules go back only with the previous code: a checkout that cannot be
