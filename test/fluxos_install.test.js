@@ -540,3 +540,39 @@ test('an update to the commit the checkout is on reinstalls its packages', async
   assert.strictEqual(marker(root), '1.0.0');
   assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
 });
+
+test('everything from the stop to the outcome runs inside `during`, the install before it', async () => {
+  const { base, root, commit } = checkout();
+  const { npm, log } = fakeNpm(base);
+  const events = [];
+  let inside = false;
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop: async () => events.push(`stop ${inside}`),
+    start: async () => events.push(`start ${inside}`),
+    answersWith: async () => {
+      events.push(`answers ${inside}`);
+      return false;
+    },
+    during: async (work) => {
+      events.push(`during, installed ${fs.existsSync(log)}`);
+      inside = true;
+      try {
+        return await work();
+      } finally {
+        inside = false;
+      }
+    },
+  });
+  assert.strictEqual(result.outcome, 'rolled-back');
+  assert.deepStrictEqual(events, [
+    'during, installed true',
+    'stop true',
+    'start true',
+    'answers true',
+    'stop true',
+    'start true',
+  ]);
+});
