@@ -1037,6 +1037,7 @@ async function auto_update() {
             stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
             start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
             answersWith: fluxOsAnswersWith,
+            answersNow: async () => fluxOsAnswers(await fluxOsVersionUrl()),
           });
           if (result.outcome !== 'updated') {
             console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
