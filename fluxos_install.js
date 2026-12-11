@@ -10,7 +10,8 @@
  * A checkout with commits of its own, or a staging install that fails or times out, leaves
  * FluxOS untouched. A FluxOS that does not
  * answer with the new version in time is rolled back: the checkout returns to its commit,
- * the previous `node_modules` is renamed back, and the old version is started.
+ * the previous `node_modules` is renamed back, and the old version is started. Whatever fails
+ * while FluxOS is stopped, it is started again.
  */
 
 const fs = require('fs');
@@ -160,6 +161,18 @@ function restorePreviousModules(fluxOsRootDir) {
 }
 
 /**
+ * Stops FluxOS, runs `work`, and starts FluxOS again whatever `work` did.
+ */
+async function whileStopped({ stop, start }, work) {
+  try {
+    await stop();
+    return await work();
+  } finally {
+    await start();
+  }
+}
+
+/**
  * Moves the checkout to `commit`: a fast-forward of the branch it is on, so the code is
  * exactly the commit whose dependencies were staged.
  */
@@ -181,7 +194,7 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {string} [options.npm]
  * @param {number} [options.stageTimeoutMs]
  * @returns {Promise<{outcome: 'updated'|'not-fast-forward'|'not-staged'|'checkout-failed'|
- *   'rolled-back',
+ *   'rolled-back'|'rollback-failed',
  *   reason?: string, output?: string}>}
  */
 async function updateFluxOs({
@@ -215,31 +228,48 @@ async function updateFluxOs({
     fs.readFileSync(path.join(fluxOsRootDir, 'package.json'), 'utf8'),
   ).version;
 
-  await stop();
-  try {
-    await checkoutCommit(fluxOsRootDir, commit);
-    swapInStagedModules(fluxOsRootDir);
-  } catch (error) {
-    await git(fluxOsRootDir, ['reset', '--hard', before]);
-    fs.rmSync(stageDirFor(fluxOsRootDir), { recursive: true, force: true });
-    await start();
-    return { outcome: 'checkout-failed', reason: error.message };
-  }
-  await start();
+  const swapped = await whileStopped({ stop, start }, async () => {
+    try {
+      await checkoutCommit(fluxOsRootDir, commit);
+      swapInStagedModules(fluxOsRootDir);
+      return { ok: true };
+    } catch (error) {
+      fs.rmSync(stageDirFor(fluxOsRootDir), { recursive: true, force: true });
+      try {
+        await git(fluxOsRootDir, ['reset', '--hard', before]);
+      } catch (resetError) {
+        return {
+          ok: false,
+          reason: `${error.message}; the reset to ${before} failed: ${resetError.message}`,
+        };
+      }
+      return { ok: false, reason: error.message };
+    }
+  });
+  if (!swapped.ok) return { outcome: 'checkout-failed', reason: swapped.reason };
 
   if (await answersWith(version)) {
     fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
     return { outcome: 'updated' };
   }
 
-  await stop();
-  await git(fluxOsRootDir, ['reset', '--hard', before]);
-  restorePreviousModules(fluxOsRootDir);
-  await start();
-  return {
-    outcome: 'rolled-back',
-    reason: `FluxOS ${version} did not answer; ${previousVersion} restored`,
-  };
+  // The previous modules go back only with the previous code: a checkout that cannot be
+  // reset keeps the new modules its code needs.
+  return whileStopped({ stop, start }, async () => {
+    try {
+      await git(fluxOsRootDir, ['reset', '--hard', before]);
+      restorePreviousModules(fluxOsRootDir);
+    } catch (error) {
+      return {
+        outcome: 'rollback-failed',
+        reason: `FluxOS ${version} did not answer and ${previousVersion} could not be restored: ${error.message}`,
+      };
+    }
+    return {
+      outcome: 'rolled-back',
+      reason: `FluxOS ${version} did not answer; ${previousVersion} restored`,
+    };
+  });
 }
 
 module.exports = {

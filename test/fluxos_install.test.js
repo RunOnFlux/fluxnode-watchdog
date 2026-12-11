@@ -280,3 +280,73 @@ test('a checkout that fails after the stop restarts the installed version', asyn
   assert.strictEqual(marker(root), '1.0.0');
   assert.strictEqual(fs.existsSync(stageDirFor(root)), false);
 });
+
+test('a checkout that git cannot lock restarts the installed version', async () => {
+  const { base, root, before, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  // A lock left by a git that died: every git write in the checkout fails, the reset too.
+  fs.writeFileSync(path.join(root, '.git', 'index.lock'), '');
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    version: '2.0.0',
+    npm,
+    stop,
+    start,
+    answersWith: async () => true,
+  });
+  assert.strictEqual(result.outcome, 'checkout-failed');
+  assert.match(result.reason, /the reset to \w+ failed: .*index\.lock/s);
+  assert.deepStrictEqual(events, ['stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
+});
+
+test('a rollback that git cannot lock restarts the new version with its own modules', async () => {
+  const { base, root, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    version: '2.0.0',
+    npm,
+    stop,
+    start,
+    answersWith: async () => {
+      fs.writeFileSync(path.join(root, '.git', 'index.lock'), '');
+      return false;
+    },
+  });
+  assert.strictEqual(result.outcome, 'rollback-failed');
+  assert.match(
+    result.reason,
+    /FluxOS 2\.0\.0 did not answer and 1\.0\.0 could not be restored: .*index\.lock/s,
+  );
+  assert.deepStrictEqual(events, ['stop', 'start', 'stop', 'start']);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), commit);
+  assert.strictEqual(marker(root), '2.0.0');
+});
+
+test('FluxOS is started again whatever fails while it is stopped', async () => {
+  const { base, root, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  const { events, start } = recorder();
+  await assert.rejects(
+    updateFluxOs({
+      fluxOsRootDir: root,
+      commit,
+      version: '2.0.0',
+      npm,
+      stop: async () => {
+        events.push('stop');
+        throw new Error('stop failed');
+      },
+      start,
+      answersWith: async () => true,
+    }),
+    /stop failed/,
+  );
+  assert.deepStrictEqual(events, ['stop', 'start']);
+});

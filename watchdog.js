@@ -305,6 +305,9 @@ async function job_creator() {
       job_count = 0;
       autoUpdate = between(60, 240);
     }
+  } catch (jobError) {
+    console.log(`Watchdog job failed: ${jobError.stack || jobError}`);
+    error(`Watchdog job failed: ${jobError.stack || jobError}`);
   } finally {
     await sleep(60 * 1_000);
     job_creator();
