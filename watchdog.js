@@ -18,7 +18,13 @@ const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = req
 const { simulateInstallCommand, aptInstallPlan, updateServices } = require('./apt_plan');
 const { runSyncCheck } = require('./fluxd_chain');
 const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
-const { createUpdateRequest, updateDue } = require('./update_request');
+const {
+  createMaintenance,
+  createWake,
+  runLoop,
+  healthCheck,
+  nextUpdateDelay,
+} = require('./schedule');
 const { rootArgs, GRACE_S } = require('./root_command');
 const { updateFluxOs } = require('./fluxos_install');
 const { checkFluxOs } = require('./fluxos_update_check');
@@ -164,8 +170,6 @@ let expiried_time = 'N/A';
 let watchdog_sleep = 'N/A';
 let disc_count = 0;
 let h_IP = 0;
-let component_update = 0;
-let job_count = 0;
 let sleep_msg = 0;
 // The benchmark time of the last failure each check has reported, so a failure
 // is reported once rather than on every check.
@@ -221,13 +225,20 @@ function between(min, max) {
   return Math.floor(Math.random() * (max - min) + min);
 }
 
-let autoUpdate = between(60, 240); // auto update will now be different on each node and checks are defined between 1 and 4h.
-const updateRequest = createUpdateRequest();
+const HEALTH_CHECK_INTERVAL_MS = 4 * 60 * 1000;
+// Each node checks for updates at its own interval, 1 to 4 h, drawn again after every check.
+const updateIntervalMs = () => between(60, 240) * 60 * 1000;
+const UPDATE_RETRY_MS = 5 * 60 * 1000;
+// GitHub is read over IPv4, which every node has: on a node whose IPv6 has a route but reaches
+// nothing, a read that tries IPv6 can run out its time.
+const GITHUB_CURL = 'curl -4 -sS';
+// Held by an update while a component it updates is stopped or on its way back.
+const maintenance = createMaintenance();
+const updateWake = createWake();
 process.on('SIGUSR2', () => {
-  console.log('Update check asked for (SIGUSR2): it runs at the next pass of the job loop');
-  updateRequest.ask();
+  console.log('Update check asked for (SIGUSR2): it runs now, or once the check running ends');
+  updateWake.ask();
 });
-let cloudUIChecked = false;
 
 // The CloudUI fetch takes the API host as an argument rather than knowing one. FluxOS
 // holds the single value every node reaches, so it is read from there instead of being
@@ -291,32 +302,42 @@ async function checkCloudUI() {
   }
 }
 
-async function job_creator() {
-  try {
-    if (!cloudUIChecked) {
-      await checkCloudUI();
-      cloudUIChecked = true;
-    }
-    ++job_count;
+function startLoops() {
+  runLoop({
+    name: 'Health check',
+    job: () => healthCheck({ maintenance, check: flux_check }),
+    firstDelayMs: HEALTH_CHECK_INTERVAL_MS,
+    delayMs: () => HEALTH_CHECK_INTERVAL_MS,
+    wait: sleep,
+    log: logJobFailure,
+  });
+  let failures = 0;
+  runLoop({
+    name: 'Update check',
+    job: auto_update,
+    firstDelayMs: updateIntervalMs(),
+    delayMs: (result) => {
+      failures = result?.reachedGitHub ? 0 : failures + 1;
+      const delay = nextUpdateDelay({
+        failures,
+        intervalMs: updateIntervalMs(),
+        retryMs: UPDATE_RETRY_MS,
+      });
+      if (failures > 0) {
+        console.log(
+          `Update check did not reach GitHub; the next one runs in ${Math.round(delay / 60_000)} min`,
+        );
+      }
+      return delay;
+    },
+    wait: (ms) => updateWake.wait(ms),
+    log: logJobFailure,
+  });
+}
 
-    if (updateDue(updateRequest, job_count, autoUpdate)) {
-      await auto_update();
-    }
-    if (job_count % 4 === 0) {
-      await flux_check();
-    }
-    // reset job count
-    if (job_count % autoUpdate === 0) {
-      job_count = 0;
-      autoUpdate = between(60, 240);
-    }
-  } catch (jobError) {
-    console.log(`Watchdog job failed: ${jobError.stack || jobError}`);
-    error(`Watchdog job failed: ${jobError.stack || jobError}`);
-  } finally {
-    await sleep(60 * 1_000);
-    job_creator();
-  }
+function logJobFailure(message) {
+  console.log(message);
+  error(message);
 }
 
 function checkIfValidIP(str) {
@@ -835,6 +856,11 @@ function error(args) {
   }
 }
 
+/**
+ * Checks for and installs every update.
+ * @returns {Promise<{reachedGitHub: boolean}>} Whether every GitHub read the check needed
+ *   answered: the release versions, and the fetch of a FluxOS that has one.
+ */
 async function auto_update() {
   const watchdogPath = process.env.FLUX_WATCHDOG_PATH || '/home/$USER/watchdog';
 
@@ -936,12 +962,13 @@ async function auto_update() {
   delete require.cache[require.resolve('./config.js')];
   config = require('./config.js');
   const { stdout: remote_version } = await runShellCommand(
-    "curl -sS -m 5 https://raw.githubusercontent.com/RunOnFlux/fluxnode-watchdog/master/package.json | jq -r '.version'",
+    `${GITHUB_CURL} -m 5 https://raw.githubusercontent.com/RunOnFlux/fluxnode-watchdog/master/package.json | jq -r '.version'`,
     { timeout: 7000 },
   );
   const { stdout: local_version } = await runShellCommand("jq -r '.version' package.json", {
     timeout: 5000,
   });
+  let reachedGitHub = remote_version.trim() !== '';
   console.log(' UPDATE CHECKING....');
   console.log('=================================================================');
   console.log(`Watchdog current: ${remote_version.trim()} installed: ${local_version.trim()}`);
@@ -989,7 +1016,6 @@ async function auto_update() {
   // Installs a FluxOS commit's packages beside the running FluxOS and moves to the commit; a
   // commit whose update stopped FluxOS and failed is remembered.
   const installFluxOsCommit = async (commit) => {
-    component_update = 1;
     const result = await updateFluxOs({
       fluxOsRootDir,
       commit,
@@ -998,6 +1024,7 @@ async function auto_update() {
       stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
       start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
       answersWith: fluxOsAnswersWith,
+      during: (work) => maintenance.during('FluxOS', work),
     });
     if (result.outcome !== 'updated') {
       console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
@@ -1014,7 +1041,7 @@ async function auto_update() {
   // FluxOS auto-update (always enabled for non-Arcane, config-dependent for Arcane)
   if (!isArcane || config.zelflux_update == '1') {
     const { stdout: zelflux_remote_version } = await runShellCommand(
-      "curl -sS -m 5 https://raw.githubusercontent.com/RunOnFlux/flux/master/package.json | jq -r '.version'",
+      `${GITHUB_CURL} -m 5 https://raw.githubusercontent.com/RunOnFlux/flux/master/package.json | jq -r '.version'`,
       { timeout: 7000 },
     );
     const readLocalVersion = async () =>
@@ -1022,7 +1049,8 @@ async function auto_update() {
     const git = `git -C ${fluxOsRootDir}`;
     const gitOut = async (args) =>
       (await runShellCommand(`${git} ${args}`, { timeout: 5000 })).stdout.trim();
-    await checkFluxOs({
+    if (zelflux_remote_version.trim() === '') reachedGitHub = false;
+    const { fetchFailed } = await checkFluxOs({
       remoteVersion: zelflux_remote_version.trim(),
       localVersion: await readLocalVersion(),
       git: {
@@ -1065,6 +1093,7 @@ async function auto_update() {
         await send_telegram_msg(emoji_title, info_type, field_type, msg_text, label);
       },
     });
+    if (fetchFailed) reachedGitHub = false;
   }
   await checkCloudUI();
   // FluxCloud UI version check (only if CloudUI is installed). A CloudUI without its
@@ -1074,7 +1103,7 @@ async function auto_update() {
   if (fs.existsSync(cloudui_dir)) {
     const cloudui_release_info = (
       await runShellCommand(
-        'curl -sS -m 10 https://api.github.com/repos/RunOnFlux/fluxos-frontend/releases/latest',
+        `${GITHUB_CURL} -m 10 https://api.github.com/repos/RunOnFlux/fluxos-frontend/releases/latest`,
         { timeout: 12000 },
       )
     ).stdout;
@@ -1107,7 +1136,6 @@ async function auto_update() {
       cloudui_remote_hash != '' &&
       cloudui_remote_hash !== cloudui_local_hash
     ) {
-      component_update = 1;
       console.log('New FluxCloud UI version detected:');
       console.log('=================================================================');
       console.log('Local hash: ' + (cloudui_local_hash || 'N/A'));
@@ -1166,7 +1194,6 @@ async function auto_update() {
   if (plan && !plan.installable) {
     console.log(`${pkgs.join(' and ')} are not installed together: ${plan.reason}`);
   } else if (plan) {
-    component_update = 1;
     for (const update of updates) {
       console.log(`New ${update.name} version detected:`);
       console.log('=================================================================');
@@ -1177,22 +1204,27 @@ async function auto_update() {
     const before = {};
     for (const daemon of daemonPackages) before[daemon.pkg] = await installedVersion(daemon.pkg);
     const services = updateServices(plan, { isArcane, fluxdServiceName });
-    await systemctl(services.stop);
-    if (!isArcane)
-      await runCommand('fuser', {
-        params: ['-k', '16125/tcp'],
-        runAsRoot: true,
-        timeout: 8000,
-        logError: false,
-      });
-    // A busy apt is waited for up to 300 s, and the command timeout allows for that wait on
-    // top of the install's own 180 s.
-    await runShellCommand(
-      `DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install ${pkgs.join(' ')} -y < /dev/null`,
-      { runAsRoot: true, timeout: 480000 },
-    );
-    await sleep(2 * 1_000);
-    await systemctl(services.start);
+    await maintenance.during(updates.map((u) => u.name).join(' and '), async () => {
+      try {
+        await systemctl(services.stop);
+        if (!isArcane)
+          await runCommand('fuser', {
+            params: ['-k', '16125/tcp'],
+            runAsRoot: true,
+            timeout: 8000,
+            logError: false,
+          });
+        // A busy apt is waited for up to 300 s, and the command timeout allows for that wait on
+        // top of the install's own 180 s.
+        await runShellCommand(
+          `DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install ${pkgs.join(' ')} -y < /dev/null`,
+          { runAsRoot: true, timeout: 480000 },
+        );
+        await sleep(2 * 1_000);
+      } finally {
+        await systemctl(services.start);
+      }
+    });
     // apt also upgrades a package the other one's release requires, so every package whose
     // installed version changed is announced.
     let updated = false;
@@ -1208,6 +1240,8 @@ async function auto_update() {
     await sleep(2 * 1_000);
   }
   console.log('=================================================================');
+
+  return { reachedGitHub };
 }
 
 async function flux_check() {
@@ -1292,14 +1326,6 @@ async function flux_check() {
     } else {
       return;
     }
-  }
-
-  if (component_update == 1) {
-    console.log('System stabilization period after component update!');
-    console.log('Watchdog checking skipped!');
-    console.log('=================================================================');
-    component_update = 0;
-    return;
   }
 
   if (zelbench_counter > 2 || zelcashd_counter > 2 || zelbench_daemon_counter > 2) {
@@ -2283,8 +2309,13 @@ async function main() {
 
   await holdForFluxOs();
 
-  // Start the monitoring loop - this should ALWAYS run
-  job_creator();
+  try {
+    await checkCloudUI();
+  } catch (err) {
+    console.error('Error during checkCloudUI:', err);
+  }
+
+  startLoops();
 }
 
 async function fluxOsVersionUrl() {

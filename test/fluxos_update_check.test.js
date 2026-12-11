@@ -47,7 +47,7 @@ function node(overrides = {}) {
 
 test('a newer release is installed and announced', async () => {
   const { options, acts, calls } = node();
-  await checkFluxOs(options);
+  assert.deepStrictEqual(await checkFluxOs(options), { fetchFailed: false });
   assert.deepStrictEqual(acts(), ['fetch', 'install new', 'announce 8.26.0']);
   assert.ok(calls.includes('Update successfully.'));
 });
@@ -122,7 +122,7 @@ test('a release that is not newer is not fetched', async () => {
 test('a failed fetch installs nothing', async () => {
   const { options, acts, calls } = node();
   options.git.fetch = async () => false;
-  await checkFluxOs(options);
+  assert.deepStrictEqual(await checkFluxOs(options), { fetchFailed: true });
   assert.deepStrictEqual(acts(), []);
   assert.ok(calls.includes('FluxOS update skipped: fetch failed'));
 });

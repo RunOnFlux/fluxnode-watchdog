@@ -30,7 +30,7 @@ const { compareVersions } = require('./versions');
  *   release installed: a new x.y.0. A patch, or a commit that leaves the version as it was, is
  *   installed quietly.
  * @param {(message: string) => void} [options.log]
- * @returns {Promise<void>}
+ * @returns {Promise<{fetchFailed: boolean}>} Whether a newer release's fetch failed.
  */
 async function checkFluxOs({
   remoteVersion,
@@ -45,6 +45,7 @@ async function checkFluxOs({
 }) {
   log(`FluxOS current: ${remoteVersion} installed: ${localVersion}`);
   let tried = false;
+  let fetchFailed = false;
   if (
     remoteVersion !== '' &&
     localVersion !== '' &&
@@ -58,6 +59,7 @@ async function checkFluxOs({
     // Fetch while FluxOS is still running: it is stopped only when the branch it is on has new
     // commits and their dependencies are installed.
     const fetched = await git.fetch();
+    fetchFailed = !fetched;
     // Commits upstream that HEAD lacks; a branch's own local commits are not counted.
     const behind = await git.behind();
     const target = await git.upstream();
@@ -87,6 +89,7 @@ async function checkFluxOs({
     log(' ');
   }
   if (!tried) await repairModules({ git, heldUntil, hold, install, modules, log });
+  return { fetchFailed };
 }
 
 /**
