@@ -27,6 +27,14 @@ const execFilePromise = promisify(execFile);
 const STAGE_TIMEOUT_MS = 20 * 60 * 1000;
 const GIT_TIMEOUT_MS = 2 * 60 * 1000;
 
+// Every registry connection stays on IPv4, which every node has. Falling back to an IPv6
+// that does not route leaves a connection waiting minutes, and npm holds only so many open.
+const NPM_NODE_OPTIONS = '--dns-result-order=ipv4first --no-network-family-autoselection';
+
+function npmEnv(env) {
+  return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, NPM_NODE_OPTIONS].filter(Boolean).join(' ') };
+}
+
 function stageDirFor(fluxOsRootDir) {
   return `${fluxOsRootDir}.next`;
 }
@@ -88,6 +96,7 @@ async function writeFromCommit(fluxOsRootDir, commit, file, stageDir) {
  * @param {string} [options.npm] - The npm executable.
  * @param {number} [options.timeoutMs]
  * @param {number} [options.graceMs]
+ * @param {object} [options.env] - The environment npm runs with, IPv4 added.
  * @returns {Promise<{ok: boolean, reason?: string, output?: string}>}
  */
 async function stageModules({
@@ -97,6 +106,7 @@ async function stageModules({
   npm = 'npm',
   timeoutMs = STAGE_TIMEOUT_MS,
   graceMs = DEFAULT_GRACE_MS,
+  env = process.env,
 }) {
   const stageDir = stageDirFor(fluxOsRootDir);
   const hasLock = await commitHasFile(fluxOsRootDir, commit, 'package-lock.json');
@@ -116,6 +126,7 @@ async function stageModules({
   const result = await runProcessGroup({
     command: [npm, hasLock ? 'ci' : 'install', '--omit=dev', ...npmArgs],
     cwd: stageDir,
+    env: npmEnv(env),
     timeoutMs,
     graceMs,
   });
