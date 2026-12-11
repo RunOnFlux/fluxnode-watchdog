@@ -10,8 +10,8 @@
  * A checkout with commits of its own, a commit whose package.json names no version, or a
  * staging install that fails or times out, leaves FluxOS untouched. A FluxOS that does not
  * answer with the new version in time is rolled back: the checkout returns to its commit,
- * the previous `node_modules` is renamed back, and the old version is started. Whatever fails
- * while FluxOS is stopped, it is started again.
+ * the previous `node_modules` is renamed back, and the old version is started. Nothing is moved
+ * unless the stop succeeded, and whatever fails while FluxOS is stopped, it is started again.
  */
 
 const fs = require('fs');
@@ -175,11 +175,15 @@ function restorePreviousModules(fluxOsRootDir) {
 }
 
 /**
- * Stops FluxOS, runs `work`, and starts FluxOS again whatever `work` did.
+ * Stops FluxOS, runs `work` once the stop has succeeded, and starts FluxOS again whatever
+ * happened.
+ * @returns {Promise<*>} What `work` returned, or `{stopError}` when the stop failed and `work`
+ *   did not run.
  */
 async function whileStopped({ stop, start }, work) {
   try {
-    await stop();
+    const stopped = await stop();
+    if (stopped?.error) return { stopError: stopped.error };
     return await work();
   } finally {
     await start();
@@ -199,7 +203,8 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {object} options
  * @param {string} options.fluxOsRootDir
  * @param {string} options.commit - The commit to update to, already fetched.
- * @param {() => Promise<void>} options.stop - Stops FluxOS.
+ * @param {() => Promise<{error?: Error}|void>} options.stop - Stops FluxOS; an error means it
+ *   may still be running.
  * @param {() => Promise<void>} options.start - Starts FluxOS.
  * @param {(version: string) => Promise<boolean>} options.answersWith - Waits until FluxOS
  *   answers with this version, and says whether it did.
@@ -207,7 +212,7 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {string} [options.npm]
  * @param {number} [options.stageTimeoutMs]
  * @returns {Promise<{outcome: 'updated'|'not-fast-forward'|'not-staged'|'checkout-failed'|
- *   'rolled-back'|'rollback-failed',
+ *   'not-stopped'|'rolled-back'|'rollback-failed',
  *   reason?: string, output?: string}>}
  */
 async function updateFluxOs({
@@ -268,6 +273,10 @@ async function updateFluxOs({
       return { ok: false, reason: error.message };
     }
   });
+  if (swapped.stopError) {
+    fs.rmSync(stageDirFor(fluxOsRootDir), { recursive: true, force: true });
+    return { outcome: 'not-stopped', reason: `FluxOS did not stop: ${swapped.stopError.message}` };
+  }
   if (!swapped.ok) return { outcome: 'checkout-failed', reason: swapped.reason };
 
   if (await answersWith(version)) {
@@ -277,7 +286,7 @@ async function updateFluxOs({
 
   // The previous modules go back only with the previous code: a checkout that cannot be
   // reset keeps the new modules its code needs.
-  return whileStopped({ stop, start }, async () => {
+  const rolledBack = await whileStopped({ stop, start }, async () => {
     try {
       await git(fluxOsRootDir, ['reset', '--hard', before]);
       restorePreviousModules(fluxOsRootDir);
@@ -292,6 +301,13 @@ async function updateFluxOs({
       reason: `FluxOS ${version} did not answer; ${previousVersion} restored`,
     };
   });
+  if (rolledBack.stopError) {
+    return {
+      outcome: 'rollback-failed',
+      reason: `FluxOS ${version} did not answer and did not stop for the rollback: ${rolledBack.stopError.message}`,
+    };
+  }
+  return rolledBack;
 }
 
 module.exports = {
