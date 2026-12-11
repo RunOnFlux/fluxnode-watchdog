@@ -101,6 +101,9 @@ async function stageModules({
   const stageDir = stageDirFor(fluxOsRootDir);
   const hasLock = await commitHasFile(fluxOsRootDir, commit, 'package-lock.json');
   try {
+    // A previous node_modules left by a rollback that could not reset belongs to no version
+    // in use; dropping it first keeps the install to one copy beside the live one.
+    fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
     fs.rmSync(stageDir, { recursive: true, force: true });
     fs.mkdirSync(stageDir, { recursive: true });
     await writeFromCommit(fluxOsRootDir, commit, 'package.json', stageDir);

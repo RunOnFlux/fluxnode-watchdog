@@ -111,6 +111,15 @@ test('stages with npm ci from the commit lock, and the node flags', async () => 
   assert.strictEqual(marker(root), '1.0.0');
 });
 
+test('staging drops a previous node_modules left beside the checkout', async () => {
+  const { base, root, commit } = checkout();
+  const { npm } = fakeNpm(base);
+  fs.mkdirSync(path.join(previousDirFor(root), 'node_modules'), { recursive: true });
+  const result = await stageModules({ fluxOsRootDir: root, commit, npm });
+  assert.deepStrictEqual(result, { ok: true });
+  assert.strictEqual(fs.existsSync(previousDirFor(root)), false);
+});
+
 test('stages with npm install when the commit has no lock', async () => {
   const { base, root, commit } = checkout({ withLock: false });
   const { npm, log } = fakeNpm(base);
