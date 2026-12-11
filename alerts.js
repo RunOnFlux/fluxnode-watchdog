@@ -29,6 +29,18 @@ function isSet(value) {
 }
 
 /**
+ * Whether Telegram alerts are sent: `telegram_alert` is 1 and the bot token and chat id are set.
+ * @param {{telegram_alert?: string, telegram_bot_token?: string, telegram_chat_id?: string}} config
+ * @returns {{enabled: boolean, missing: string[]}} `missing` names the settings an enabled
+ *   alert lacks.
+ */
+function telegramAlerts(config) {
+  if (config.telegram_alert != 1) return { enabled: false, missing: [] };
+  const missing = ['telegram_bot_token', 'telegram_chat_id'].filter((key) => !isSet(config[key]));
+  return { enabled: missing.length === 0, missing };
+}
+
+/**
  * The webhook body for one Discord embed.
  * @param {{title: string, fields: Array<[string, string]>, color: string|number,
  *   ping?: string}} message - `ping` is a Discord user id
@@ -83,4 +95,11 @@ async function sendTelegram({
   );
 }
 
-module.exports = { ALERT_TIMEOUT_MS, isSet, discordPayload, sendDiscord, sendTelegram };
+module.exports = {
+  ALERT_TIMEOUT_MS,
+  isSet,
+  telegramAlerts,
+  discordPayload,
+  sendDiscord,
+  sendTelegram,
+};

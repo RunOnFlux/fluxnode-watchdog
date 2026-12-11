@@ -14,7 +14,7 @@ const { waitForFluxOs } = require('./fluxos_ready');
 const { fluxosUnitStarting } = require('./fluxos_state');
 const { bandwidthReport } = require('./bandwidth_report');
 const { compareVersions } = require('./versions');
-const { isSet, discordPayload, sendDiscord, sendTelegram } = require('./alerts');
+const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = require('./alerts');
 const { simulateInstallCommand, aptInstallPlan, updateServices } = require('./apt_plan');
 const { runSyncCheck } = require('./fluxd_chain');
 const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
@@ -174,7 +174,6 @@ let eps_limit;
 let web_hook_url;
 let action;
 let ping;
-let telegram_alert;
 let label;
 
 // Module-level variables for flux_check - used across try/catch blocks
@@ -552,7 +551,6 @@ async function initializeConfig() {
     web_hook_url = config.web_hook_url;
     action = config.action;
     ping = config.ping;
-    telegram_alert = config.telegram_alert;
     label = config.label;
 
     console.log('Config file:');
@@ -576,8 +574,11 @@ async function initializeConfig() {
       console.log('Discord alert:  disabled');
     }
 
-    if (telegram_alert == 1) {
+    const telegram = telegramAlerts(config);
+    if (telegram.enabled) {
       console.log('Telegram alert:  enabled');
+    } else if (telegram.missing.length) {
+      console.log(`Telegram alert:  disabled, ${telegram.missing.join(' and ')} not set`);
     } else {
       console.log('Telegram alert:  disabled');
     }
@@ -679,7 +680,6 @@ async function initializeConfig() {
     web_hook_url = config.web_hook_url;
     action = config.action;
     ping = config.ping;
-    telegram_alert = config.telegram_alert;
 
     console.log('Config file:');
     console.log(`Tier: ${tire_name}`);
@@ -702,8 +702,11 @@ async function initializeConfig() {
       console.log('Discord alert:  disabled');
     }
 
-    if (telegram_alert == 1) {
+    const telegram = telegramAlerts(config);
+    if (telegram.enabled) {
       console.log('Telegram alert:  enabled');
+    } else if (telegram.missing.length) {
+      console.log(`Telegram alert:  disabled, ${telegram.missing.join(' and ')} not set`);
     } else {
       console.log('Telegram alert:  disabled');
     }
@@ -736,9 +739,7 @@ async function initializeConfig() {
 }
 
 async function send_telegram_msg(emoji_title, info_type, field_type, msg_text, label) {
-  const telegram_alert = config.telegram_alert;
-
-  if (telegram_alert == 1) {
+  if (telegramAlerts(config).enabled) {
     try {
       const node_ip = await Myip();
       const { stdout: api_port } = await runShellCommand(

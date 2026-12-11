@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
 
-const { isSet, discordPayload, sendDiscord, sendTelegram } = require('../alerts');
+const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = require('../alerts');
 
 // A local server; `answer(req, body, res)` decides the reply, or never replies.
 async function serve(answer) {
@@ -160,4 +160,21 @@ test('a Telegram API that never answers fails the send in time', async () => {
   } finally {
     await server.close();
   }
+});
+
+test('Telegram alerts are sent only when enabled with a bot token and a chat id', () => {
+  const full = { telegram_alert: '1', telegram_bot_token: '123:abc', telegram_chat_id: '-100' };
+  assert.deepStrictEqual(telegramAlerts(full), { enabled: true, missing: [] });
+  assert.deepStrictEqual(telegramAlerts({ ...full, telegram_alert: '0' }), {
+    enabled: false,
+    missing: [],
+  });
+  assert.deepStrictEqual(telegramAlerts({ ...full, telegram_bot_token: '' }), {
+    enabled: false,
+    missing: ['telegram_bot_token'],
+  });
+  assert.deepStrictEqual(
+    telegramAlerts({ telegram_alert: '1', telegram_bot_token: '0', telegram_chat_id: undefined }),
+    { enabled: false, missing: ['telegram_bot_token', 'telegram_chat_id'] },
+  );
 });
