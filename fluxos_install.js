@@ -163,15 +163,25 @@ function swapInStagedModules(fluxOsRootDir) {
 }
 
 /**
- * Renames the previous node_modules back into the checkout. Called with FluxOS stopped.
+ * Renames the previous node_modules back into the checkout, by renames alone: the live one
+ * goes aside first and comes back if the previous one cannot be put in place. Called with
+ * FluxOS stopped.
  */
 function restorePreviousModules(fluxOsRootDir) {
   const live = path.join(fluxOsRootDir, 'node_modules');
-  const previous = path.join(previousDirFor(fluxOsRootDir), 'node_modules');
+  const previousDir = previousDirFor(fluxOsRootDir);
+  const previous = path.join(previousDir, 'node_modules');
   if (!fs.existsSync(previous)) return;
-  fs.rmSync(live, { recursive: true, force: true });
-  fs.renameSync(previous, live);
-  fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
+  const discarded = path.join(previousDir, 'discarded');
+  const hadLive = fs.existsSync(live);
+  if (hadLive) fs.renameSync(live, discarded);
+  try {
+    fs.renameSync(previous, live);
+  } catch (error) {
+    if (hadLive) fs.renameSync(discarded, live);
+    throw error;
+  }
+  fs.rmSync(previousDir, { recursive: true, force: true });
 }
 
 /**
@@ -259,22 +269,31 @@ async function updateFluxOs({
   ).version;
 
   const answeredBefore = await answersNow();
+  // The packages move first: a rename rarely fails and undoes itself when it does, while git,
+  // which fails more often, changes nothing when it cannot take its lock.
   const swapped = await whileStopped({ stop, start }, async () => {
     try {
-      await checkoutCommit(fluxOsRootDir, commit);
       swapInStagedModules(fluxOsRootDir);
-      return { ok: true };
     } catch (error) {
       fs.rmSync(stageDirFor(fluxOsRootDir), { recursive: true, force: true });
+      return { ok: false, reason: error.message };
+    }
+    try {
+      await checkoutCommit(fluxOsRootDir, commit);
+      return { ok: true };
+    } catch (error) {
+      const reasons = [error.message];
+      try {
+        restorePreviousModules(fluxOsRootDir);
+      } catch (restoreError) {
+        reasons.push(`the previous node_modules could not be restored: ${restoreError.message}`);
+      }
       try {
         await git(fluxOsRootDir, ['reset', '--hard', before]);
       } catch (resetError) {
-        return {
-          ok: false,
-          reason: `${error.message}; the reset to ${before} failed: ${resetError.message}`,
-        };
+        reasons.push(`the reset to ${before} failed: ${resetError.message}`);
       }
-      return { ok: false, reason: error.message };
+      return { ok: false, reason: reasons.join('; ') };
     }
   });
   if (swapped.stopError) {
