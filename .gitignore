@@ -4,7 +4,6 @@ package-lock.json
 .huskyrc
 README.md
 watchdog_error.log
-fluxos_update_hold.json
 config.js
 .vscode
 CLAUDE.md

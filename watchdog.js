@@ -137,12 +137,14 @@ const fluxdConfigPath = process.env.FLUXD_CONFIG_PATH;
 const fluxbenchPath = process.env.FLUXBENCH_PATH;
 const fluxOsRootDir = process.env.FLUXOS_PATH || path.join(os.homedir(), 'zelflux');
 const fluxOsConfigPath = path.join(fluxOsRootDir, 'config/userconfig.js');
+// Beside the checkout, as the update's staging directories are: pm2 restarts a legacy
+// watchdog on any change in its own directory.
+const fluxOsUpdateHoldPath = `${fluxOsRootDir}.update-hold.json`;
 // fluxd is started and restarted without waiting for it: as a notify unit it is
 // active only once its RPC answers, a minute or two after it starts, and the
 // next cycle reads its state anyway.
 const fluxdServiceName = isArcane ? 'fluxd.service' : 'zelcash.service';
 const historyFilePath = path.join(__dirname, 'history.json');
-const fluxOsUpdateHoldPath = path.join(__dirname, 'fluxos_update_hold.json');
 
 let arcaneVersionHistory = '';
 let arcaneVersionHumanHistory = '';
