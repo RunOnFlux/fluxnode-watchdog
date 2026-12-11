@@ -126,7 +126,6 @@ test('updates: FluxOS is stopped only after staging, and runs the new code and m
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop: async () => {
       assert.ok(fs.existsSync(log), 'FluxOS was stopped before its dependencies were staged');
@@ -153,7 +152,6 @@ test('a failed staging install leaves FluxOS running on its code and modules', a
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop,
     start,
@@ -177,7 +175,6 @@ test('a staging timeout stops every process npm started and leaves FluxOS runnin
   const update = updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stageTimeoutMs: 500,
     stop,
@@ -213,7 +210,6 @@ test('a FluxOS that does not answer with the new version is rolled back', async 
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop,
     start,
@@ -241,7 +237,6 @@ test('a checkout with commits of its own is left running without staging', async
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop,
     start,
@@ -261,7 +256,6 @@ test('a checkout that fails after the stop restarts the installed version', asyn
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop: async () => {
       await stop();
@@ -290,7 +284,6 @@ test('a checkout that git cannot lock restarts the installed version', async () 
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop,
     start,
@@ -310,7 +303,6 @@ test('a rollback that git cannot lock restarts the new version with its own modu
   const result = await updateFluxOs({
     fluxOsRootDir: root,
     commit,
-    version: '2.0.0',
     npm,
     stop,
     start,
@@ -337,7 +329,6 @@ test('FluxOS is started again whatever fails while it is stopped', async () => {
     updateFluxOs({
       fluxOsRootDir: root,
       commit,
-      version: '2.0.0',
       npm,
       stop: async () => {
         events.push('stop');
@@ -349,4 +340,30 @@ test('FluxOS is started again whatever fails while it is stopped', async () => {
     /stop failed/,
   );
   assert.deepStrictEqual(events, ['stop', 'start']);
+});
+
+test('a commit whose package.json names no version leaves FluxOS untouched', async () => {
+  const { base, root, before } = checkout();
+  writeJson(path.join(root, 'package.json'), { name: 'flux' });
+  git(root, 'commit', '-q', '-am', 'no version');
+  const commit = git(root, 'rev-parse', 'HEAD');
+  git(root, 'reset', '-q', '--hard', before);
+  const { npm, log } = fakeNpm(base);
+  const { events, stop, start } = recorder();
+  const result = await updateFluxOs({
+    fluxOsRootDir: root,
+    commit,
+    npm,
+    stop,
+    start,
+    answersWith: async () => true,
+  });
+  assert.deepStrictEqual(result, {
+    outcome: 'not-staged',
+    reason: `${commit}'s package.json names no version`,
+  });
+  assert.deepStrictEqual(events, []);
+  assert.strictEqual(fs.existsSync(log), false);
+  assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
+  assert.strictEqual(marker(root), '1.0.0');
 });

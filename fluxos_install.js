@@ -7,8 +7,8 @@
  * place and the old one aside (`<root>.prev`), and FluxOS is started. Both directories sit
  * beside the checkout so the renames stay on one filesystem and never show in its git status.
  *
- * A checkout with commits of its own, or a staging install that fails or times out, leaves
- * FluxOS untouched. A FluxOS that does not
+ * A checkout with commits of its own, a commit whose package.json names no version, or a
+ * staging install that fails or times out, leaves FluxOS untouched. A FluxOS that does not
  * answer with the new version in time is rolled back: the checkout returns to its commit,
  * the previous `node_modules` is renamed back, and the old version is started. Whatever fails
  * while FluxOS is stopped, it is started again.
@@ -185,7 +185,6 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {object} options
  * @param {string} options.fluxOsRootDir
  * @param {string} options.commit - The commit to update to, already fetched.
- * @param {string} options.version - The FluxOS version that commit carries.
  * @param {() => Promise<void>} options.stop - Stops FluxOS.
  * @param {() => Promise<void>} options.start - Starts FluxOS.
  * @param {(version: string) => Promise<boolean>} options.answersWith - Waits until FluxOS
@@ -200,7 +199,6 @@ async function checkoutCommit(fluxOsRootDir, commit) {
 async function updateFluxOs({
   fluxOsRootDir,
   commit,
-  version,
   stop,
   start,
   answersWith,
@@ -213,6 +211,16 @@ async function updateFluxOs({
       outcome: 'not-fast-forward',
       reason: `the checkout has commits of its own that ${commit} does not hold`,
     };
+  }
+  // The version the updated FluxOS must answer with.
+  let version;
+  try {
+    ({ version } = JSON.parse(await git(fluxOsRootDir, ['show', `${commit}:package.json`])));
+  } catch (error) {
+    return { outcome: 'not-staged', reason: `${commit}'s package.json: ${error.message}` };
+  }
+  if (typeof version !== 'string' || version === '') {
+    return { outcome: 'not-staged', reason: `${commit}'s package.json names no version` };
   }
   const staged = await stageModules({
     fluxOsRootDir,

@@ -1019,17 +1019,10 @@ async function auto_update() {
           const { stdout: target } = await runShellCommand(`${git} rev-parse @{u}`, {
             timeout: 5000,
           });
-          const { stdout: target_version } = await runShellCommand(
-            `${git} show ${target.trim()}:package.json | jq -r '.version'`,
-            { timeout: 5000 },
-          );
-          console.log(
-            `Installing FluxOS ${target_version.trim()} dependencies beside the running one`,
-          );
+          console.log(`Installing FluxOS ${target.trim()} dependencies beside the running one`);
           const result = await updateFluxOs({
             fluxOsRootDir,
             commit: target.trim(),
-            version: target_version.trim(),
             npmArgs: fluxOsNpmArgs,
             stop: () => runShellCommand(fluxOsStopCmd, { timeout: 30000 }),
             start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
