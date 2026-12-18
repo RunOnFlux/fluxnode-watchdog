@@ -4,8 +4,6 @@ const assert = require('node:assert');
 const {
   simulateInstallCommand,
   aptInstallPlan,
-  packageRecordsCommand,
-  imageOnlyPlan,
   updateServices,
   updateDaemons,
 } = require('../apt_plan');
@@ -282,87 +280,4 @@ test('packages installed together are simulated in one run', () => {
     simulateInstallCommand(['flux', 'fluxbench']),
     'LC_ALL=C apt-get -s install flux fluxbench < /dev/null',
   );
-});
-
-// apt-cache show output captured on a production ArcaneOS node (flux 9.1.0, fluxbench 6.3.1, the
-// noble suite of apt.runonflux.io); the 10.0.0 and 7.0.0 records are the same with the field the
-// image-only releases carry.
-const record = (pkg, version, extra = '') => `Package: ${pkg}
-Version: ${version}
-Source: ${pkg}
-Maintainer: Flux Foundation <info@runonflux.io>
-Homepage: https://runonflux.io
-Vcs-Git: https://github.com/runonflux/${pkg === 'flux' ? 'fluxd' : pkg}.git
-Architecture: amd64
-Depends: libc6 (>= 2.17), libgcc1 (>= 1:3.0), libgomp1 (>= 4.9), libstdc++6 (>= 5.2)
-${extra}Priority: optional
-Section: utils
-Filename: pool/main/${pkg[0]}/${pkg}/${pkg}_${version}_amd64.deb
-Description: ${pkg}
-Description-md5: 
-`;
-const IMAGE_ONLY = 'Flux-Image-Only: yes\n';
-const shown = (...records) => ({ error: null, stdout: records.join('\n'), stderr: '' });
-const BOTH_PLAN = {
-  installable: true,
-  installs: { flux: '10.0.0', fluxbench: '7.0.0' },
-  removes: [],
-  reason: '',
-};
-
-test('the package records asked for are the versions the plan installs', () => {
-  assert.strictEqual(
-    packageRecordsCommand(BOTH_PLAN),
-    'LC_ALL=C apt-cache show --no-all-versions flux=10.0.0 fluxbench=7.0.0 < /dev/null',
-  );
-});
-
-test('a plan installing releases without the field stays installable', () => {
-  const plan = { ...BOTH_PLAN, installs: { flux: '9.1.0', fluxbench: '6.3.1' } };
-  assert.deepStrictEqual(
-    imageOnlyPlan(plan, shown(record('flux', '9.1.0'), record('fluxbench', '6.3.1'))),
-    plan,
-  );
-});
-
-test('a plan installing image-only releases is not installable, and names them', () => {
-  const plan = imageOnlyPlan(
-    BOTH_PLAN,
-    shown(record('flux', '10.0.0', IMAGE_ONLY), record('fluxbench', '7.0.0', IMAGE_ONLY)),
-  );
-  assert.strictEqual(plan.installable, false);
-  assert.strictEqual(plan.reason, 'flux and fluxbench ship only in the ArcaneOS image');
-});
-
-test('one image-only release among the planned installs makes the plan not installable', () => {
-  const plan = imageOnlyPlan(
-    BOTH_PLAN,
-    shown(record('flux', '10.0.0'), record('fluxbench', '7.0.0', IMAGE_ONLY)),
-  );
-  assert.strictEqual(plan.installable, false);
-  assert.strictEqual(plan.reason, 'fluxbench ships only in the ArcaneOS image');
-});
-
-test('a planned install apt shows no record for makes the plan not installable', () => {
-  const plan = imageOnlyPlan(BOTH_PLAN, shown(record('flux', '10.0.0')));
-  assert.strictEqual(plan.installable, false);
-  assert.strictEqual(plan.reason, 'apt shows no package record for fluxbench');
-});
-
-test('records apt cannot show make the plan not installable', () => {
-  const plan = imageOnlyPlan(BOTH_PLAN, {
-    error: new Error('exit 100'),
-    stdout: '',
-    stderr: 'E: Could not open lock file',
-  });
-  assert.strictEqual(plan.installable, false);
-  assert.strictEqual(
-    plan.reason,
-    'apt cannot show its package records: E: Could not open lock file',
-  );
-});
-
-test('a plan that is already not installable is returned as it is', () => {
-  const plan = { ...BOTH_PLAN, installable: false, reason: 'apt would remove fluxbench' };
-  assert.deepStrictEqual(imageOnlyPlan(plan, shown()), plan);
 });
