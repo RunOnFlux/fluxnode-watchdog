@@ -20,6 +20,8 @@ const { compareVersions } = require('./versions');
  * @param {string} options.localVersion - The installed version; '' when unread.
  * @param {FluxOsGit} options.git
  * @param {(commit: string) => (number|null)} options.heldUntil - When a commit's hold ends.
+ * @param {(commit: string) => void} options.hold - Holds a commit whose package repair left the
+ *   packages unlike the lock, so FluxOS is not stopped for it again at every check.
  * @param {(commit: string) => Promise<{outcome: string}>} options.install - Updates FluxOS to
  *   the commit, packages first.
  * @param {() => {state: 'match'|'mismatch'|'unknown', reason?: string}} options.modules - The
@@ -33,6 +35,7 @@ async function checkFluxOs({
   localVersion,
   git,
   heldUntil,
+  hold,
   install,
   modules,
   announce,
@@ -78,13 +81,13 @@ async function checkFluxOs({
     }
     log(' ');
   }
-  if (!tried) await repairModules({ git, heldUntil, install, modules, log });
+  if (!tried) await repairModules({ git, heldUntil, hold, install, modules, log });
 }
 
 /**
  * Packages that do not match the checkout's lock are installed again for the commit it is on.
  */
-async function repairModules({ git, heldUntil, install, modules, log }) {
+async function repairModules({ git, heldUntil, hold, install, modules, log }) {
   const installed = modules();
   if (installed.state === 'match') return;
   if (installed.state === 'unknown') {
@@ -107,7 +110,16 @@ async function repairModules({ git, heldUntil, install, modules, log }) {
     `FluxOS packages do not match its lock (${installed.reason}): installing ${commit}'s beside the running one`,
   );
   const result = await install(commit);
-  if (result.outcome === 'updated') log('FluxOS packages repaired.');
+  if (result.outcome !== 'updated') return;
+  const after = modules();
+  if (after.state === 'mismatch') {
+    hold(commit);
+    log(
+      `FluxOS packages still do not match its lock after the repair (${after.reason}): ${commit} is held`,
+    );
+    return;
+  }
+  log('FluxOS packages repaired.');
 }
 
 module.exports = { checkFluxOs };

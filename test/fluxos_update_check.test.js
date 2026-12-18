@@ -22,6 +22,7 @@ function node(overrides = {}) {
       head: async () => 'old',
     },
     heldUntil: () => null,
+    hold: (commit) => calls.push(`hold ${commit}`),
     install: async (commit) => {
       calls.push(`install ${commit}`);
       return { outcome: 'updated' };
@@ -36,7 +37,7 @@ function node(overrides = {}) {
   return {
     options,
     calls,
-    acts: () => calls.filter((c) => /^(fetch|install|announce) /.test(`${c} `)),
+    acts: () => calls.filter((c) => /^(fetch|install|announce|hold) /.test(`${c} `)),
   };
 }
 
@@ -116,15 +117,24 @@ test('a held commit is not installed', async () => {
   );
 });
 
-test('packages that do not match the lock are reinstalled for the checked-out commit', async () => {
+test('a repair that leaves the packages unlike the lock holds the commit', async () => {
   const { options, acts, calls } = node({ remoteVersion: '8.25.0', modules: () => MISMATCH });
+  await checkFluxOs(options);
+  assert.deepStrictEqual(acts(), ['install old', 'hold old']);
+  assert.ok(!calls.includes('FluxOS packages repaired.'));
+});
+
+test('a repair that matches the lock holds nothing', async () => {
+  const states = [MISMATCH, MATCH];
+  const { options, acts, calls } = node({ remoteVersion: '8.25.0', modules: () => states.shift() });
   await checkFluxOs(options);
   assert.deepStrictEqual(acts(), ['install old']);
   assert.ok(calls.includes('FluxOS packages repaired.'));
 });
 
 test('packages are checked when an update is skipped', async () => {
-  const { options, acts } = node({ modules: () => MISMATCH });
+  const states = [MISMATCH, MATCH];
+  const { options, acts } = node({ modules: () => states.shift() });
   options.git.fetch = async () => false;
   await checkFluxOs(options);
   assert.deepStrictEqual(acts(), ['install old']);
