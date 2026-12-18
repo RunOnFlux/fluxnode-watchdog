@@ -19,6 +19,11 @@ const { simulateInstallCommand, aptInstallPlan, updateServices } = require('./ap
 const { runSyncCheck } = require('./fluxd_chain');
 const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const { createUpdateRequest, updateDue } = require('./update_request');
+const { rootArgs, GRACE_S } = require('./root_command');
+const { updateFluxOs } = require('./fluxos_install');
+const { checkFluxOs } = require('./fluxos_update_check');
+const { installedModules } = require('./installed_modules');
+const updateHold = require('./update_hold');
 
 const execFilePromise = promisify(execFile);
 
@@ -38,7 +43,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 async function runCommand(userCmd, options = {}) {
   const res = { error: null, stdout: '', stderr: '' };
-  const { runAsRoot, logError = true, params = [], cwd, env, ...execOptions } = options;
+  const {
+    runAsRoot,
+    preserveEnv = false,
+    logError = true,
+    params = [],
+    cwd,
+    env,
+    ...execOptions
+  } = options;
 
   // Default max of 15 minutes
   if (!Object.prototype.hasOwnProperty.call(execOptions, 'timeout')) {
@@ -59,9 +72,12 @@ async function runCommand(userCmd, options = {}) {
   }
 
   let cmd;
-  const cmdParams = [...params];
+  let cmdParams = [...params];
   if (runAsRoot) {
-    cmdParams.unshift(userCmd);
+    // Root stops the command at the limit (root_command.js); this process's own timeout is
+    // the backstop, past root's grace period.
+    cmdParams = rootArgs([userCmd, ...params], execOptions.timeout, { preserveEnv });
+    execOptions.timeout += (GRACE_S + 5) * 1000;
     cmd = 'sudo';
   } else {
     cmd = userCmd;
@@ -104,10 +120,13 @@ async function runCommand(userCmd, options = {}) {
 async function runShellCommand(command, options = {}) {
   const { timeout = 900000, runAsRoot = false } = options;
 
-  const cmd = runAsRoot ? 'sudo' : 'sh';
-  const params = runAsRoot ? ['-E', 'sh', '-c', command] : ['-c', command];
-
-  return runCommand(cmd, { params, timeout, logError: false });
+  return runCommand('sh', {
+    params: ['-c', command],
+    runAsRoot,
+    preserveEnv: runAsRoot,
+    timeout,
+    logError: false,
+  });
 }
 
 console.log(`Watchdog ${packageVersion} Starting...`);
@@ -120,6 +139,9 @@ const fluxdConfigPath = process.env.FLUXD_CONFIG_PATH;
 const fluxbenchPath = process.env.FLUXBENCH_PATH;
 const fluxOsRootDir = process.env.FLUXOS_PATH || path.join(os.homedir(), 'zelflux');
 const fluxOsConfigPath = path.join(fluxOsRootDir, 'config/userconfig.js');
+// Beside the checkout, as the update's staging directories are: pm2 restarts a legacy
+// watchdog on any change in its own directory.
+const fluxOsUpdateHoldPath = `${fluxOsRootDir}.update-hold.json`;
 // fluxd is started and restarted without waiting for it: as a notify unit it is
 // active only once its RPC answers, a minute or two after it starts, and the
 // next cycle reads its state anyway.
@@ -289,6 +311,9 @@ async function job_creator() {
       job_count = 0;
       autoUpdate = between(60, 240);
     }
+  } catch (jobError) {
+    console.log(`Watchdog job failed: ${jobError.stack || jobError}`);
+    error(`Watchdog job failed: ${jobError.stack || jobError}`);
   } finally {
     await sleep(60 * 1_000);
     job_creator();
@@ -820,10 +845,9 @@ async function auto_update() {
     ? 'systemctl restart flux-watchdog'
     : 'pm2 restart watchdog --watch';
 
-  const fluxOsInstallCmd = isArcane
-    ? // just use a dummy command here for non arcane
-      `cd ${fluxOsRootDir} && npm install --omit=dev --cache /dat/usr/lib/npm`
-    : ':';
+  // The flags every install on this node uses: legacy FluxOS installs at each start with
+  // --legacy-peer-deps, and ArcaneOS keeps npm's cache on /dat.
+  const fluxOsNpmArgs = isArcane ? ['--cache', '/dat/usr/lib/npm'] : ['--legacy-peer-deps'];
 
   const fluxOsPkgFile = path.join(fluxOsRootDir, 'package.json');
 
@@ -961,97 +985,85 @@ async function auto_update() {
       console.log(' ');
     }
   }
+  // Installs a FluxOS commit's packages beside the running FluxOS and moves to the commit; a
+  // commit whose update stopped FluxOS and failed is remembered.
+  const installFluxOsCommit = async (commit) => {
+    component_update = 1;
+    const result = await updateFluxOs({
+      fluxOsRootDir,
+      commit,
+      npmArgs: fluxOsNpmArgs,
+      // Past systemd's 90 s stop timeout: the swap waits until FluxOS has exited.
+      stop: () => runShellCommand(fluxOsStopCmd, { timeout: 120000 }),
+      start: () => runShellCommand(fluxOsStartCmd, { timeout: 30000 }),
+      answersWith: fluxOsAnswersWith,
+    });
+    if (result.outcome !== 'updated') {
+      console.log(`FluxOS update not applied (${result.outcome}): ${result.reason}`);
+      if (result.output) console.log(result.output);
+    }
+    try {
+      updateHold.recordOutcome(fluxOsUpdateHoldPath, commit, result.outcome);
+    } catch (holdError) {
+      console.log(`FluxOS update outcome not remembered: ${holdError.message}`);
+    }
+    return result;
+  };
+
   // FluxOS auto-update (always enabled for non-Arcane, config-dependent for Arcane)
   if (!isArcane || config.zelflux_update == '1') {
     const { stdout: zelflux_remote_version } = await runShellCommand(
       "curl -sS -m 5 https://raw.githubusercontent.com/RunOnFlux/flux/master/package.json | jq -r '.version'",
       { timeout: 7000 },
     );
-    const { stdout: zelflux_local_version } = await runShellCommand(
-      `jq -r '.version' ${fluxOsPkgFile}`,
-      { timeout: 5000 },
-    );
-
-    console.log(
-      `FluxOS current: ${zelflux_remote_version.trim()} installed: ${zelflux_local_version.trim()}`,
-    );
-    if (zelflux_remote_version.trim() != '' && zelflux_local_version.trim() != '') {
-      if (compareVersions(zelflux_remote_version, zelflux_local_version) > 0) {
-        console.log('New FluxOS version detected:');
-        console.log('=================================================================');
-        console.log('Local version: ' + zelflux_local_version.trim());
-        console.log('Remote version: ' + zelflux_remote_version.trim());
-        console.log('=================================================================');
-        // Fetch while FluxOS is still running: it is stopped only when the
-        // branch it is on has new commits to install.
-        const git = `git -C ${fluxOsRootDir}`;
-        const { error: fetchError } = await runShellCommand(`${git} fetch`, { timeout: 120000 });
-        const { stdout: head_before } = await runShellCommand(`${git} rev-parse HEAD`, {
-          timeout: 5000,
-        });
-        // Commits upstream that HEAD lacks; a branch's own local commits are not counted.
-        const { stdout: behind } = await runShellCommand(`${git} rev-list --count HEAD..@{u}`, {
-          timeout: 5000,
-        });
-        if (fetchError || !(Number(behind.trim()) > 0)) {
-          console.log(
-            fetchError
-              ? 'FluxOS update skipped: fetch failed'
-              : 'FluxOS update skipped: nothing new on this branch',
-          );
-        } else {
-          component_update = 1;
-          await runShellCommand(fluxOsStopCmd, { timeout: 30000 });
-          await sleep(5 * 1_000);
-          await runShellCommand(`cd ${fluxOsRootDir} && git checkout . && git pull -p`, {
-            timeout: 120000,
-          });
-          const { stdout: head_after } = await runShellCommand(`${git} rev-parse HEAD`, {
+    const readLocalVersion = async () =>
+      (await runShellCommand(`jq -r '.version' ${fluxOsPkgFile}`, { timeout: 5000 })).stdout.trim();
+    const git = `git -C ${fluxOsRootDir}`;
+    const gitOut = async (args) =>
+      (await runShellCommand(`${git} ${args}`, { timeout: 5000 })).stdout.trim();
+    await checkFluxOs({
+      remoteVersion: zelflux_remote_version.trim(),
+      localVersion: await readLocalVersion(),
+      git: {
+        fetch: async () => !(await runShellCommand(`${git} fetch`, { timeout: 120000 })).error,
+        behind: async () => Number(await gitOut('rev-list --count HEAD..@{u}')),
+        upstream: () => gitOut('rev-parse @{u}'),
+        head: async () => {
+          const { stdout, error: headError } = await runShellCommand(`${git} rev-parse HEAD`, {
             timeout: 5000,
           });
-          if (head_after.trim() !== head_before.trim()) {
-            await sleep(5 * 1_000);
-            await runShellCommand(fluxOsInstallCmd, { timeout: 300000 });
-          } else {
-            console.log(
-              'FluxOS update failed: pull did not move HEAD, restarting the installed version',
-            );
-          }
-          if (isArcane) await sleep(5 * 1_000);
-          await runShellCommand(fluxOsStartCmd, { timeout: 30000 });
-          await sleep(20 * 1_000);
-          const zelflux_lv = (
-            await runShellCommand(`jq -r '.version' ${fluxOsPkgFile}`, { timeout: 30000 })
-          ).stdout;
-          if (zelflux_remote_version.trim() == zelflux_lv.trim()) {
-            if (zelflux_remote_version.trim().endsWith('.0')) {
-              await discord_hook(
-                `FluxOS Gravity updated!\nVersion: **${zelflux_remote_version}**`,
-                web_hook_url,
-                ping,
-                'Update',
-                '#1F8B4C',
-                'Info',
-                'watchdog_update1.png',
-                label,
-              );
-
-              // Update notification FluxOS telegram
-              const emoji_title = '\u{23F0}';
-              const emoji_update = '\u{1F504}';
-              const info_type = 'New Update ' + emoji_update;
-              const field_type = 'Info: ';
-              const msg_text = 'FluxOS Gravity updated!\n<b>Version: </b>' + zelflux_remote_version;
-              await send_telegram_msg(emoji_title, info_type, field_type, msg_text, label);
-            }
-
-            console.log('Update successfully.');
-          }
-          await sleep(20 * 1_000);
+          return headError ? null : stdout.trim();
+        },
+      },
+      heldUntil: (commit) => updateHold.heldUntil(fluxOsUpdateHoldPath, commit),
+      hold: (commit) => {
+        try {
+          updateHold.hold(fluxOsUpdateHoldPath, commit);
+        } catch (holdError) {
+          console.log(`FluxOS hold not remembered: ${holdError.message}`);
         }
-        console.log(' ');
-      }
-    }
+      },
+      install: installFluxOsCommit,
+      modules: () => installedModules(fluxOsRootDir),
+      announce: async (version) => {
+        await discord_hook(
+          `FluxOS Gravity updated!\nVersion: **${version}**`,
+          web_hook_url,
+          ping,
+          'Update',
+          '#1F8B4C',
+          'Info',
+          'watchdog_update1.png',
+          label,
+        );
+        const emoji_title = '\u{23F0}';
+        const emoji_update = '\u{1F504}';
+        const info_type = 'New Update ' + emoji_update;
+        const field_type = 'Info: ';
+        const msg_text = 'FluxOS Gravity updated!\n<b>Version: </b>' + version;
+        await send_telegram_msg(emoji_title, info_type, field_type, msg_text, label);
+      },
+    });
   }
   await checkCloudUI();
   // FluxCloud UI version check (only if CloudUI is installed). A CloudUI without its
@@ -1221,7 +1233,7 @@ async function flux_check() {
   // --no-block: fluxos is a notify unit, so its start returns only once FluxOS
   // and every unit it is ordered after have reported ready.
   const fluxOsRestartCmd = isArcane
-    ? 'sudo systemctl restart --no-block fluxos.service'
+    ? 'systemctl restart --no-block fluxos.service'
     : 'pm2 restart flux';
 
   const fluxbenchLogPath = isArcane
@@ -1269,8 +1281,10 @@ async function flux_check() {
       '============================================================[' + inactive_counter + ']',
     );
     if (inactive_counter > 6) {
-      if (!isArcane) await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-      await runShellCommand(`sudo systemctl start --no-block ${fluxdServiceName}`, {
+      if (!isArcane)
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+      await runShellCommand(`systemctl start --no-block ${fluxdServiceName}`, {
+        runAsRoot: true,
         timeout: 30000,
       });
       inactive_counter = 0;
@@ -1487,13 +1501,25 @@ async function flux_check() {
       if (isArcane) {
         // fluxos.service requires fluxbenchd.service, so FluxOS is down whenever
         // fluxbenchd has been stopped, and starting fluxbenchd does not start it.
-        await runShellCommand(`sudo systemctl restart ${fluxbenchServiceName}`, { timeout: 30000 });
-        await runShellCommand('sudo systemctl start --no-block fluxos.service', { timeout: 30000 });
+        await runShellCommand(`systemctl restart ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
+        await runShellCommand('systemctl start --no-block fluxos.service', {
+          runAsRoot: true,
+          timeout: 30000,
+        });
       } else {
-        await runShellCommand(`sudo systemctl stop ${fluxbenchServiceName}`, { timeout: 30000 });
+        await runShellCommand(`systemctl stop ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
         await sleep(2 * 1_000);
-        await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-        await runShellCommand(`sudo systemctl start ${fluxbenchServiceName}`, { timeout: 30000 });
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+        await runShellCommand(`systemctl start ${fluxbenchServiceName}`, {
+          runAsRoot: true,
+          timeout: 30000,
+        });
       }
       console.log(data_time_utc + ' => Flux benchmark restarting...');
       await discord_hook(
@@ -1633,7 +1659,7 @@ async function flux_check() {
 
         if (typeof action == 'undefined' || action == '1') {
           if (disc_count == 2) {
-            await runShellCommand(fluxOsRestartCmd, { timeout: 30000 });
+            await runShellCommand(fluxOsRestartCmd, { runAsRoot: isArcane, timeout: 30000 });
             await sleep(2 * 1_000);
             console.log(data_time_utc + ' => FluxOS restarting...');
             await discord_hook(
@@ -1814,10 +1840,15 @@ async function flux_check() {
     }
 
     if (typeof action == 'undefined' || action == '1') {
-      await runShellCommand(`sudo systemctl stop ${fluxdServiceName}`, { timeout: 30000 });
+      await runShellCommand(`systemctl stop ${fluxdServiceName}`, {
+        runAsRoot: true,
+        timeout: 30000,
+      });
       await sleep(2 * 1_000);
-      if (!isArcane) await runShellCommand('sudo fuser -k 16125/tcp', { timeout: 30000 });
-      await runShellCommand(`sudo systemctl start --no-block ${fluxdServiceName}`, {
+      if (!isArcane)
+        await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
+      await runShellCommand(`systemctl start --no-block ${fluxdServiceName}`, {
+        runAsRoot: true,
         timeout: 30000,
       });
       console.log(data_time_utc + ' => Flux daemon restarting...');
@@ -1873,7 +1904,7 @@ async function flux_check() {
     if (mongod_counter < 3) {
       if (typeof action == 'undefined' || action == '1') {
         console.log(data_time_utc + ' => MongoDB restarting...');
-        await runShellCommand('sudo systemctl restart mongod', { timeout: 30000 });
+        await runShellCommand('systemctl restart mongod', { runAsRoot: true, timeout: 30000 });
         await discord_hook(
           'MongoDB restarted!',
           web_hook_url,
@@ -2255,9 +2286,7 @@ async function main() {
   job_creator();
 }
 
-// FluxOS has to have answered once before it is judged; a FluxOS that never
-// answers is still checked after the longest hold.
-async function holdForFluxOs() {
+async function fluxOsVersionUrl() {
   let port = 16127;
   try {
     const { stdout: api_port } = await runShellCommand(
@@ -2268,16 +2297,48 @@ async function holdForFluxOs() {
   } catch (err) {
     console.error('Could not read the FluxOS api port, assuming 16127:', err);
   }
-  const url = `http://localhost:${port}/flux/version`;
-  console.log(`Waiting for FluxOS to answer on port ${port} before the first check`);
-  const { answered, waitedMs } = await waitForFluxOs(async () => {
-    try {
-      const res = await axios.get(url, { timeout: 5000 });
-      return Boolean(res.data && res.data.status === 'success');
-    } catch {
-      return false;
-    }
+
+  return `http://localhost:${port}/flux/version`;
+}
+
+/**
+ * Whether FluxOS's API answers, with `version` when one is given.
+ * @param {string} url
+ * @param {string} [version]
+ * @returns {Promise<boolean>}
+ */
+async function fluxOsAnswers(url, version) {
+  try {
+    const res = await axios.get(url, { timeout: 5000 });
+    if (!res.data || res.data.status !== 'success') return false;
+    return version === undefined || String(res.data.data).trim() === version;
+  } catch {
+    return false;
+  }
+}
+
+// An updated FluxOS that has not answered with its version within the hold is rolled back.
+async function fluxOsAnswersWith(version) {
+  const url = await fluxOsVersionUrl();
+  const { answered, waitedMs } = await waitForFluxOs(() => fluxOsAnswers(url, version), {
+    maxWaitMs: 10 * 60 * 1000,
   });
+  const seconds = Math.round(waitedMs / 1000);
+  console.log(
+    answered
+      ? `FluxOS ${version} answered after ${seconds} s`
+      : `FluxOS ${version} has not answered in ${seconds} s`,
+  );
+
+  return answered;
+}
+
+// FluxOS has to have answered once before it is judged; a FluxOS that never
+// answers is still checked after the longest hold.
+async function holdForFluxOs() {
+  const url = await fluxOsVersionUrl();
+  console.log(`Waiting for FluxOS to answer at ${url} before the first check`);
+  const { answered, waitedMs } = await waitForFluxOs(() => fluxOsAnswers(url));
   const seconds = Math.round(waitedMs / 1000);
   console.log(
     answered
