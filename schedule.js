@@ -1,24 +1,45 @@
 /**
  * The watchdog runs two loops: the health check and the update check, each on its own
  * schedule and each never overlapping itself, so a long update never holds the health check
- * back. An update holds maintenance while a component it updates is stopped or on its way back;
- * the health check takes no action on the node while maintenance is held.
+ * back. An update holds maintenance while a component it updates is stopped or on its way back.
+ * Maintenance and the health check exclude each other: a check does not start while maintenance
+ * is held, and maintenance waits for a running check to end before its work starts.
  */
 
 /**
- * @returns {{holder: () => (string|null), during: <T>(name: string, work: () => Promise<T>) => Promise<T>}}
+ * @returns {{holder: () => (string|null),
+ *   during: <T>(name: string, work: () => Promise<T>) => Promise<T>,
+ *   checking: (work: () => Promise<*>) => Promise<boolean>}}
+ *   `during` names the holder at once and runs `work` once no check is running. `checking` runs
+ *   `work` unless maintenance is held, and resolves whether it ran.
  */
 function createMaintenance() {
   let holder = null;
+  let running = null;
   return {
     holder: () => holder,
     async during(name, work) {
       holder = name;
       try {
+        if (running) await running;
         return await work();
       } finally {
         holder = null;
       }
+    },
+    async checking(work) {
+      if (holder) return false;
+      const done = (async () => work())();
+      running = done.then(
+        () => {},
+        () => {},
+      );
+      try {
+        await done;
+      } finally {
+        running = null;
+      }
+      return true;
     },
   };
 }
@@ -98,12 +119,8 @@ async function runLoop({
  * The health check, or a log line instead while maintenance is held.
  */
 async function healthCheck({ maintenance, check, log = console.log }) {
-  const holder = maintenance.holder();
-  if (holder) {
-    log(`Watchdog checking skipped: ${holder} update in progress`);
-    return;
-  }
-  await check();
+  const ran = await maintenance.checking(check);
+  if (!ran) log(`Watchdog checking skipped: ${maintenance.holder()} update in progress`);
 }
 
 /**
