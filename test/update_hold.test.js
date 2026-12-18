@@ -11,7 +11,7 @@ function holdFile() {
 }
 
 test('a commit that stopped FluxOS and failed is held for the hold', () => {
-  for (const outcome of ['rolled-back', 'checkout-failed']) {
+  for (const outcome of ['rolled-back', 'checkout-failed', 'not-answering']) {
     const file = holdFile();
     recordOutcome(file, 'abc', outcome, 1000);
     assert.strictEqual(heldUntil(file, 'abc', 1000), 1000 + HOLD_MS, outcome);

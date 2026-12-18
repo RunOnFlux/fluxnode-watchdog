@@ -217,9 +217,9 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  *   may still be running.
  * @param {() => Promise<void>} options.start - Starts FluxOS.
  * @param {(version: string) => Promise<boolean>} options.answersWith - Waits until FluxOS
- *   answers with this version, and says whether it did.
- * @param {() => Promise<boolean>} [options.answersNow] - Whether FluxOS answers now, with any
- *   version. A FluxOS that did not answer before the update is not rolled back.
+ *   answers with this version, and says whether it did. A new version that does not answer is
+ *   rolled back, and the previous one is then waited for the same way: `rolled-back` when it
+ *   answers, `not-answering` when it does not either.
  * @param {string[]} [options.npmArgs]
  * @param {string} [options.npm]
  * @param {number} [options.stageTimeoutMs]
@@ -233,7 +233,6 @@ async function updateFluxOs({
   stop,
   start,
   answersWith,
-  answersNow = async () => true,
   npmArgs = [],
   npm = 'npm',
   stageTimeoutMs = STAGE_TIMEOUT_MS,
@@ -268,7 +267,6 @@ async function updateFluxOs({
     fs.readFileSync(path.join(fluxOsRootDir, 'package.json'), 'utf8'),
   ).version;
 
-  const answeredBefore = await answersNow();
   // The packages move first: a rename rarely fails and undoes itself when it does, while git,
   // which fails more often, changes nothing when it cannot take its lock.
   const swapped = await whileStopped({ stop, start }, async () => {
@@ -306,15 +304,6 @@ async function updateFluxOs({
     fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
     return { outcome: 'updated' };
   }
-  // The previous version is no better: the new one, which may be the fix, is kept.
-  if (!answeredBefore) {
-    fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
-    return {
-      outcome: 'not-answering',
-      reason: `FluxOS ${previousVersion} did not answer before the update, and ${version}, kept, has not answered either`,
-    };
-  }
-
   // The previous modules go back only with the previous code: a checkout that cannot be
   // reset keeps the new modules its code needs.
   const rolledBack = await whileStopped({ stop, start }, async () => {
@@ -336,6 +325,13 @@ async function updateFluxOs({
     return {
       outcome: 'rollback-failed',
       reason: `FluxOS ${version} did not answer and did not stop for the rollback: ${rolledBack.stopError.message}`,
+    };
+  }
+  if (rolledBack.outcome !== 'rolled-back') return rolledBack;
+  if (!(await answersWith(previousVersion))) {
+    return {
+      outcome: 'not-answering',
+      reason: `FluxOS ${version} did not answer, and ${previousVersion}, restored, has not answered either`,
     };
   }
   return rolledBack;
