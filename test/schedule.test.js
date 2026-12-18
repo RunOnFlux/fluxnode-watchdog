@@ -42,6 +42,65 @@ test('the health check takes no action while maintenance is held', async () => {
   assert.strictEqual(checks, 1);
 });
 
+test('maintenance that starts during a running check waits for the check to end', async () => {
+  const maintenance = createMaintenance();
+  const events = [];
+  const check = healthCheck({
+    maintenance,
+    check: async () => {
+      await tick(20);
+      events.push('check acts');
+    },
+  });
+  await tick(5);
+  await maintenance.during('Fluxd', async () => {
+    events.push('fluxd stopped');
+    await tick(10);
+  });
+  await check;
+  assert.deepStrictEqual(events, ['check acts', 'fluxd stopped']);
+});
+
+test('a check does not start while maintenance waits for a running check', async () => {
+  const maintenance = createMaintenance();
+  const logs = [];
+  let checks = 0;
+  const first = healthCheck({
+    maintenance,
+    check: async () => {
+      checks += 1;
+      await tick(20);
+    },
+  });
+  await tick(5);
+  const update = maintenance.during('Fluxd', () => tick(5));
+  await healthCheck({
+    maintenance,
+    check: async () => {
+      checks += 1;
+    },
+    log: (line) => logs.push(line),
+  });
+  await Promise.all([first, update]);
+  assert.strictEqual(checks, 1);
+  assert.deepStrictEqual(logs, ['Watchdog checking skipped: Fluxd update in progress']);
+});
+
+test('a check that throws still lets maintenance start', async () => {
+  const maintenance = createMaintenance();
+  const failed = healthCheck({
+    maintenance,
+    check: async () => {
+      await tick(5);
+      throw new Error('check failed');
+    },
+  });
+  await tick(1);
+  const ran = maintenance.during('FluxOS', async () => 'updated');
+  await assert.rejects(failed, /check failed/);
+  assert.strictEqual(await ran, 'updated');
+});
+
 test('an ask ends the wait at once', async () => {
   const wake = createWake();
   const waited = wake.wait(60_000);
