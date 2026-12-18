@@ -32,6 +32,16 @@ function heldUntil(file, commit, now = Date.now()) {
 }
 
 /**
+ * Holds `commit` from now.
+ * @param {string} file
+ * @param {string} commit
+ * @param {number} [now]
+ */
+function hold(file, commit, now = Date.now()) {
+  fs.writeFileSync(file, JSON.stringify({ commit, at: now }));
+}
+
+/**
  * Remembers a commit whose update stopped FluxOS and failed; an update that succeeded
  * clears what was remembered.
  * @param {string} file
@@ -41,10 +51,10 @@ function heldUntil(file, commit, now = Date.now()) {
  */
 function recordOutcome(file, commit, outcome, now = Date.now()) {
   if (HELD_OUTCOMES.has(outcome)) {
-    fs.writeFileSync(file, JSON.stringify({ commit, at: now }));
+    hold(file, commit, now);
   } else if (outcome === 'updated') {
     fs.rmSync(file, { force: true });
   }
 }
 
-module.exports = { heldUntil, recordOutcome, HOLD_MS };
+module.exports = { heldUntil, hold, recordOutcome, HOLD_MS };

@@ -1037,6 +1037,13 @@ async function auto_update() {
         },
       },
       heldUntil: (commit) => updateHold.heldUntil(fluxOsUpdateHoldPath, commit),
+      hold: (commit) => {
+        try {
+          updateHold.hold(fluxOsUpdateHoldPath, commit);
+        } catch (holdError) {
+          console.log(`FluxOS hold not remembered: ${holdError.message}`);
+        }
+      },
       install: installFluxOsCommit,
       modules: () => installedModules(fluxOsRootDir),
       announce: async (version) => {
