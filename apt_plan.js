@@ -50,56 +50,6 @@ function aptInstallPlan(result, pkgs) {
 }
 
 /**
- * The package records of the versions `plan` installs, which imageOnlyPlan reads.
- * @param {{installs: Object<string, string>}} plan - from aptInstallPlan
- * @returns {string} shell command
- */
-function packageRecordsCommand(plan) {
-  const versions = Object.entries(plan.installs).map(([pkg, version]) => `${pkg}=${version}`);
-  return `LC_ALL=C apt-cache show --no-all-versions ${versions.join(' ')} < /dev/null`;
-}
-
-/**
- * `plan` on ArcaneOS, where a release whose package record carries `Flux-Image-Only: yes` ships
- * in the image and is never installed through apt. A plan that installs one is not installable,
- * and neither is one whose records cannot be read.
- * @param {{installable: boolean, installs: Object<string, string>, reason: string}} plan - from
- *   aptInstallPlan
- * @param {{error: Error|null, stdout: string, stderr: string}} result - the run of
- *   packageRecordsCommand(plan)
- * @returns {{installable: boolean, installs: Object<string, string>, reason: string}}
- */
-function imageOnlyPlan(plan, result) {
-  if (!plan.installable) return plan;
-  if (result.error) {
-    const why = (result.stderr || result.error.message).trim().split('\n').pop();
-    return { ...plan, installable: false, reason: `apt cannot show its package records: ${why}` };
-  }
-  const shown = new Set();
-  const imageOnly = [];
-  for (const record of (result.stdout || '').split(/\n\s*\n/)) {
-    const pkg = /^Package:\s*(\S+)/m.exec(record);
-    if (!pkg) continue;
-    shown.add(pkg[1]);
-    if (/^Flux-Image-Only:\s*yes\s*$/im.test(record)) imageOnly.push(pkg[1]);
-  }
-  const unshown = Object.keys(plan.installs).filter((pkg) => !shown.has(pkg));
-  if (unshown.length) {
-    return {
-      ...plan,
-      installable: false,
-      reason: `apt shows no package record for ${unshown.join(', ')}`,
-    };
-  }
-  if (!imageOnly.length) return plan;
-  return {
-    ...plan,
-    installable: false,
-    reason: `${imageOnly.join(' and ')} ${imageOnly.length > 1 ? 'ship' : 'ships'} only in the ArcaneOS image`,
-  };
-}
-
-/**
  * The systemctl calls around an install of `plan`, stops before it and starts
  * after it, in order. fluxd is always restarted. On ArcaneOS fluxbenchd is its
  * own service, so an install that upgrades fluxbench, whichever package was
@@ -166,11 +116,4 @@ async function updateDaemons({ services, systemctl, install, answers, wait }) {
   return { answered, waitedMs, silent };
 }
 
-module.exports = {
-  simulateInstallCommand,
-  aptInstallPlan,
-  packageRecordsCommand,
-  imageOnlyPlan,
-  updateServices,
-  updateDaemons,
-};
+module.exports = { simulateInstallCommand, aptInstallPlan, updateServices, updateDaemons };
