@@ -15,7 +15,12 @@ const { fluxosUnitStarting } = require('./fluxos_state');
 const { bandwidthReport } = require('./bandwidth_report');
 const { compareVersions } = require('./versions');
 const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = require('./alerts');
-const { simulateInstallCommand, aptInstallPlan, updateServices } = require('./apt_plan');
+const {
+  simulateInstallCommand,
+  aptInstallPlan,
+  updateServices,
+  updateDaemons,
+} = require('./apt_plan');
 const { runSyncCheck } = require('./fluxd_chain');
 const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const {
@@ -1204,26 +1209,41 @@ async function auto_update() {
     const before = {};
     for (const daemon of daemonPackages) before[daemon.pkg] = await installedVersion(daemon.pkg);
     const services = updateServices(plan, { isArcane, fluxdServiceName });
+    const fluxOsUrl = await fluxOsVersionUrl();
     await maintenance.during(updates.map((u) => u.name).join(' and '), async () => {
-      try {
-        await systemctl(services.stop);
-        if (!isArcane)
-          await runCommand('fuser', {
-            params: ['-k', '16125/tcp'],
-            runAsRoot: true,
-            timeout: 8000,
-            logError: false,
-          });
-        // A busy apt is waited for up to 300 s, and the command timeout allows for that wait on
-        // top of the install's own 180 s.
-        await runShellCommand(
-          `DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install ${pkgs.join(' ')} -y < /dev/null`,
-          { runAsRoot: true, timeout: 480000 },
-        );
-        await sleep(2 * 1_000);
-      } finally {
-        await systemctl(services.start);
-      }
+      const { answered, waitedMs, silent } = await updateDaemons({
+        services,
+        systemctl,
+        install: async () => {
+          if (!isArcane)
+            await runCommand('fuser', {
+              params: ['-k', '16125/tcp'],
+              runAsRoot: true,
+              timeout: 8000,
+              logError: false,
+            });
+          // A busy apt is waited for up to 300 s, and the command timeout allows for that wait
+          // on top of the install's own 180 s.
+          await runShellCommand(
+            `DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install ${pkgs.join(' ')} -y < /dev/null`,
+            { runAsRoot: true, timeout: 480000 },
+          );
+          await sleep(2 * 1_000);
+        },
+        answers: {
+          fluxd: fluxdAnswers,
+          fluxbench: fluxbenchAnswers,
+          FluxOS: () => fluxOsAnswers(fluxOsUrl),
+        },
+        // The health check acts on a daemon that has not answered within the wait.
+        wait: (answers) => waitForFluxOs(answers, { maxWaitMs: 10 * 60 * 1000 }),
+      });
+      const seconds = Math.round(waitedMs / 1000);
+      console.log(
+        answered
+          ? `${services.answers.join(', ')} answered after ${seconds} s`
+          : `${silent.join(', ')} not answering after ${seconds} s`,
+      );
     });
     // apt also upgrades a package the other one's release requires, so every package whose
     // installed version changed is announced.
@@ -2344,6 +2364,30 @@ async function fluxOsAnswers(url, version) {
     const res = await axios.get(url, { timeout: 5000 });
     if (!res.data || res.data.status !== 'success') return false;
     return version === undefined || String(res.data.data).trim() === version;
+  } catch {
+    return false;
+  }
+}
+
+// fluxd answers once getblockcount gives a height or its warm-up reply.
+async function fluxdAnswers() {
+  try {
+    return (
+      fluxdState(await runShellCommand(`${daemon_cli} getblockcount`, { timeout: 60000 })).state !==
+      'dead'
+    );
+  } catch {
+    return false;
+  }
+}
+
+// fluxbench answers once getstatus gives the status the health check reads.
+async function fluxbenchAnswers() {
+  try {
+    const status = JSON.parse(
+      (await runShellCommand(`${benchStatusCli()} getstatus`, { timeout: 60000 })).stdout,
+    ).status;
+    return typeof status !== 'undefined' && status !== '';
   } catch {
     return false;
   }
