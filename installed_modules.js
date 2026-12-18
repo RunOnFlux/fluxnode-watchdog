@@ -9,8 +9,12 @@
 const fs = require('fs');
 const path = require('node:path');
 
+// A lock or install record without `packages` (lockfileVersion 1) names no install paths, so
+// it cannot be compared.
 function readPackages(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8')).packages || {};
+  const { packages } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!packages || typeof packages !== 'object') throw new Error(`${file} has no packages`);
+  return packages;
 }
 
 const isInstallPath = (key) => key.startsWith('node_modules/') || key.includes('/node_modules/');
@@ -18,7 +22,8 @@ const isInstallPath = (key) => key.startsWith('node_modules/') || key.includes('
 /**
  * @param {string} dir - The checkout.
  * @returns {{state: 'match'|'mismatch'|'unknown', reason?: string}} `unknown` when the lock or
- *   npm's record of the install cannot be read: nothing is known to be wrong.
+ *   npm's record of the install cannot be read or has no `packages`: nothing is known to be
+ *   wrong.
  */
 function installedModules(dir) {
   let lock;
