@@ -18,6 +18,8 @@ const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = req
 const {
   simulateInstallCommand,
   aptInstallPlan,
+  packageRecordsCommand,
+  imageOnlyPlan,
   updateServices,
   updateDaemons,
 } = require('./apt_plan');
@@ -928,9 +930,19 @@ async function auto_update() {
     ).stdout.trim();
   // fluxd and fluxbench each require the other's matching release, so apt may
   // have one before the other: an update stops services only when apt would
-  // install the packages and remove nothing.
-  const installPlan = async (pkgs) =>
-    aptInstallPlan(await runShellCommand(simulateInstallCommand(pkgs), { timeout: 120000 }), pkgs);
+  // install the packages and remove nothing, and on ArcaneOS only when none of
+  // them ships in the image alone.
+  const installPlan = async (pkgs) => {
+    const plan = aptInstallPlan(
+      await runShellCommand(simulateInstallCommand(pkgs), { timeout: 120000 }),
+      pkgs,
+    );
+    if (!isArcane || !plan.installable) return plan;
+    return imageOnlyPlan(
+      plan,
+      await runShellCommand(packageRecordsCommand(plan), { timeout: 30000 }),
+    );
+  };
   const systemctl = async (steps) => {
     for (const params of steps) {
       await runCommand('systemctl', { params, runAsRoot: true, timeout: 30000 });
