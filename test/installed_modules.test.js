@@ -74,6 +74,19 @@ test('an installed package the lock does not list is a mismatch', () => {
   });
 });
 
+test('a lock or install record without packages is not compared', () => {
+  for (const file of ['package-lock.json', path.join('node_modules', '.package-lock.json')]) {
+    const dir = tree();
+    fs.writeFileSync(
+      path.join(dir, file),
+      JSON.stringify({ lockfileVersion: 1, dependencies: {} }),
+    );
+    const result = installedModules(dir);
+    assert.strictEqual(result.state, 'unknown', file);
+    assert.match(result.reason, /has no packages/, file);
+  }
+});
+
 test("without the lock or npm's record of the install nothing is known", () => {
   assert.strictEqual(installedModules(tree({ installed: null })).state, 'unknown');
   assert.strictEqual(installedModules(tree({ lock: null })).state, 'unknown');
