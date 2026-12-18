@@ -21,6 +21,7 @@ const { startCloudUiUpdate, failureReason } = require('./cloudui_update');
 const { createUpdateRequest, updateDue } = require('./update_request');
 const { rootArgs, GRACE_S } = require('./root_command');
 const { updateFluxOs } = require('./fluxos_install');
+const { checkFluxOs } = require('./fluxos_update_check');
 const { installedModules } = require('./installed_modules');
 const updateHold = require('./update_hold');
 
@@ -988,6 +989,7 @@ async function auto_update() {
   // Installs a FluxOS commit's packages beside the running FluxOS and moves to the commit; a
   // commit whose update stopped FluxOS and failed is remembered.
   const installFluxOsCommit = async (commit) => {
+    component_update = 1;
     const result = await updateFluxOs({
       fluxOsRootDir,
       commit,
@@ -1009,123 +1011,54 @@ async function auto_update() {
     return result;
   };
 
-  // Packages that do not match the checkout's lock are installed again for the commit it is on.
-  const repairFluxOsModules = async () => {
-    const installed = installedModules(fluxOsRootDir);
-    if (installed.state === 'match') return;
-    if (installed.state === 'unknown') {
-      console.log(`FluxOS packages not checked against its lock: ${installed.reason}`);
-      return;
-    }
-    const { stdout: head, error: headError } = await runShellCommand(
-      `git -C ${fluxOsRootDir} rev-parse HEAD`,
-      { timeout: 5000 },
-    );
-    if (headError) {
-      console.log(
-        `FluxOS packages do not match its lock, and its commit is unread: ${installed.reason}`,
-      );
-      return;
-    }
-    const commit = head.trim();
-    const heldUntil = updateHold.heldUntil(fluxOsUpdateHoldPath, commit);
-    if (heldUntil) {
-      console.log(
-        `FluxOS packages do not match its lock; ${commit} failed on this node and is tried again after ${new Date(heldUntil).toISOString()}`,
-      );
-      return;
-    }
-    console.log(
-      `FluxOS packages do not match its lock (${installed.reason}): installing ${commit}'s beside the running one`,
-    );
-    component_update = 1;
-    const result = await installFluxOsCommit(commit);
-    if (result.outcome === 'updated') console.log('FluxOS packages repaired.');
-  };
-
   // FluxOS auto-update (always enabled for non-Arcane, config-dependent for Arcane)
   if (!isArcane || config.zelflux_update == '1') {
-    let fluxOsUpdateTried = false;
     const { stdout: zelflux_remote_version } = await runShellCommand(
       "curl -sS -m 5 https://raw.githubusercontent.com/RunOnFlux/flux/master/package.json | jq -r '.version'",
       { timeout: 7000 },
     );
-    const { stdout: zelflux_local_version } = await runShellCommand(
-      `jq -r '.version' ${fluxOsPkgFile}`,
-      { timeout: 5000 },
-    );
-
-    console.log(
-      `FluxOS current: ${zelflux_remote_version.trim()} installed: ${zelflux_local_version.trim()}`,
-    );
-    if (zelflux_remote_version.trim() != '' && zelflux_local_version.trim() != '') {
-      if (compareVersions(zelflux_remote_version, zelflux_local_version) > 0) {
-        console.log('New FluxOS version detected:');
-        console.log('=================================================================');
-        console.log('Local version: ' + zelflux_local_version.trim());
-        console.log('Remote version: ' + zelflux_remote_version.trim());
-        console.log('=================================================================');
-        // Fetch while FluxOS is still running: it is stopped only when the
-        // branch it is on has new commits and their dependencies are installed.
-        const git = `git -C ${fluxOsRootDir}`;
-        const { error: fetchError } = await runShellCommand(`${git} fetch`, { timeout: 120000 });
-        // Commits upstream that HEAD lacks; a branch's own local commits are not counted.
-        const { stdout: behind } = await runShellCommand(`${git} rev-list --count HEAD..@{u}`, {
-          timeout: 5000,
-        });
-        const { stdout: target } = await runShellCommand(`${git} rev-parse @{u}`, {
-          timeout: 5000,
-        });
-        const heldUntil = updateHold.heldUntil(fluxOsUpdateHoldPath, target.trim());
-        if (fetchError || !(Number(behind.trim()) > 0)) {
-          console.log(
-            fetchError
-              ? 'FluxOS update skipped: fetch failed'
-              : 'FluxOS update skipped: nothing new on this branch',
-          );
-        } else if (heldUntil) {
-          console.log(
-            `FluxOS update skipped: ${target.trim()} failed on this node; it is tried again after ${new Date(heldUntil).toISOString()}`,
-          );
-        } else {
-          component_update = 1;
-          fluxOsUpdateTried = true;
-          console.log(`Installing FluxOS ${target.trim()} dependencies beside the running one`);
-          await installFluxOsCommit(target.trim());
-          await sleep(20 * 1_000);
-          const zelflux_lv = (
-            await runShellCommand(`jq -r '.version' ${fluxOsPkgFile}`, { timeout: 30000 })
-          ).stdout;
-          if (zelflux_remote_version.trim() == zelflux_lv.trim()) {
-            if (zelflux_remote_version.trim().endsWith('.0')) {
-              await discord_hook(
-                `FluxOS Gravity updated!\nVersion: **${zelflux_remote_version}**`,
-                web_hook_url,
-                ping,
-                'Update',
-                '#1F8B4C',
-                'Info',
-                'watchdog_update1.png',
-                label,
-              );
-
-              // Update notification FluxOS telegram
-              const emoji_title = '\u{23F0}';
-              const emoji_update = '\u{1F504}';
-              const info_type = 'New Update ' + emoji_update;
-              const field_type = 'Info: ';
-              const msg_text = 'FluxOS Gravity updated!\n<b>Version: </b>' + zelflux_remote_version;
-              await send_telegram_msg(emoji_title, info_type, field_type, msg_text, label);
-            }
-
-            console.log('Update successfully.');
-          }
-          await sleep(20 * 1_000);
-        }
-        console.log(' ');
-      }
-    }
-    if (!fluxOsUpdateTried) await repairFluxOsModules();
+    const readLocalVersion = async () =>
+      (await runShellCommand(`jq -r '.version' ${fluxOsPkgFile}`, { timeout: 5000 })).stdout.trim();
+    const git = `git -C ${fluxOsRootDir}`;
+    const gitOut = async (args) =>
+      (await runShellCommand(`${git} ${args}`, { timeout: 5000 })).stdout.trim();
+    await checkFluxOs({
+      remoteVersion: zelflux_remote_version.trim(),
+      localVersion: await readLocalVersion(),
+      git: {
+        fetch: async () => !(await runShellCommand(`${git} fetch`, { timeout: 120000 })).error,
+        behind: async () => Number(await gitOut('rev-list --count HEAD..@{u}')),
+        upstream: () => gitOut('rev-parse @{u}'),
+        head: async () => {
+          const { stdout, error: headError } = await runShellCommand(`${git} rev-parse HEAD`, {
+            timeout: 5000,
+          });
+          return headError ? null : stdout.trim();
+        },
+      },
+      heldUntil: (commit) => updateHold.heldUntil(fluxOsUpdateHoldPath, commit),
+      install: installFluxOsCommit,
+      modules: () => installedModules(fluxOsRootDir),
+      installedVersion: readLocalVersion,
+      announce: async (version) => {
+        await discord_hook(
+          `FluxOS Gravity updated!\nVersion: **${version}**`,
+          web_hook_url,
+          ping,
+          'Update',
+          '#1F8B4C',
+          'Info',
+          'watchdog_update1.png',
+          label,
+        );
+        const emoji_title = '\u{23F0}';
+        const emoji_update = '\u{1F504}';
+        const info_type = 'New Update ' + emoji_update;
+        const field_type = 'Info: ';
+        const msg_text = 'FluxOS Gravity updated!\n<b>Version: </b>' + version;
+        await send_telegram_msg(emoji_title, info_type, field_type, msg_text, label);
+      },
+    });
   }
   await checkCloudUI();
   // FluxCloud UI version check (only if CloudUI is installed). A CloudUI without its
