@@ -24,7 +24,6 @@ const { compareVersions } = require('./versions');
  *   the commit, packages first.
  * @param {() => {state: 'match'|'mismatch'|'unknown', reason?: string}} options.modules - The
  *   installed packages against the checkout's lock.
- * @param {() => Promise<string>} options.installedVersion - The version on disk after an update.
  * @param {(version: string) => Promise<void>} options.announce - Tells the operator of a release.
  * @param {(message: string) => void} [options.log]
  * @returns {Promise<void>}
@@ -36,7 +35,6 @@ async function checkFluxOs({
   heldUntil,
   install,
   modules,
-  installedVersion,
   announce,
   log = console.log,
 }) {
@@ -72,8 +70,8 @@ async function checkFluxOs({
     } else {
       tried = true;
       log(`Installing FluxOS ${target} dependencies beside the running one`);
-      await install(target);
-      if ((await installedVersion()) === remoteVersion) {
+      const result = await install(target);
+      if (result.outcome === 'updated') {
         if (remoteVersion.endsWith('.0')) await announce(remoteVersion);
         log('Update successfully.');
       }
