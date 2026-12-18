@@ -9,7 +9,7 @@ const fs = require('fs');
 const HOLD_MS = 24 * 60 * 60 * 1000;
 
 // The updateFluxOs outcomes that stopped FluxOS and left it off the commit.
-const HELD_OUTCOMES = new Set(['checkout-failed', 'rolled-back']);
+const HELD_OUTCOMES = new Set(['checkout-failed', 'rolled-back', 'not-answering']);
 
 /**
  * @param {string} file - Where the failed commit is remembered.
