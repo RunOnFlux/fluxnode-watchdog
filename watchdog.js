@@ -1038,7 +1038,6 @@ async function auto_update() {
       heldUntil: (commit) => updateHold.heldUntil(fluxOsUpdateHoldPath, commit),
       install: installFluxOsCommit,
       modules: () => installedModules(fluxOsRootDir),
-      installedVersion: readLocalVersion,
       announce: async (version) => {
         await discord_hook(
           `FluxOS Gravity updated!\nVersion: **${version}**`,

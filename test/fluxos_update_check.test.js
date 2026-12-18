@@ -27,7 +27,6 @@ function node(overrides = {}) {
       return { outcome: 'updated' };
     },
     modules: () => MATCH,
-    installedVersion: async () => '8.26.0',
     announce: async (version) => {
       calls.push(`announce ${version}`);
     },
@@ -49,12 +48,30 @@ test('a newer release is installed and announced', async () => {
 });
 
 test('a patch release is installed and not announced', async () => {
-  const { options, acts } = node({
-    remoteVersion: '8.26.1',
-    installedVersion: async () => '8.26.1',
-  });
+  const { options, acts } = node({ remoteVersion: '8.26.1' });
   await checkFluxOs(options);
   assert.deepStrictEqual(acts(), ['fetch', 'install new']);
+});
+
+test('an update that did not end updated is not announced', async () => {
+  for (const outcome of [
+    'not-fast-forward',
+    'not-staged',
+    'not-stopped',
+    'checkout-failed',
+    'rolled-back',
+    'not-answering',
+    'rollback-failed',
+  ]) {
+    const { options, acts, calls } = node();
+    options.install = async (commit) => {
+      calls.push(`install ${commit}`);
+      return { outcome };
+    };
+    await checkFluxOs(options);
+    assert.deepStrictEqual(acts(), ['fetch', 'install new'], outcome);
+    assert.ok(!calls.includes('Update successfully.'), outcome);
+  }
 });
 
 test('a release that is not newer is not fetched', async () => {
@@ -116,7 +133,6 @@ test('packages are checked when an update is skipped', async () => {
 test('packages are not repaired after an update was tried', async () => {
   const { options, acts, calls } = node({
     modules: () => MISMATCH,
-    installedVersion: async () => '8.25.0',
   });
   options.install = async (commit) => {
     calls.push(`install ${commit}`);
