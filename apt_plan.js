@@ -55,22 +55,65 @@ function aptInstallPlan(result, pkgs) {
  * own service, so an install that upgrades fluxbench, whichever package was
  * asked for, also restarts fluxbenchd and starts FluxOS, which an image that
  * requires fluxbenchd stops with it. Elsewhere starting fluxd's service starts
- * fluxbenchd.
+ * fluxbenchd. `answers` names every daemon the update stops, each of which has
+ * to answer before the update is over.
  * @param {{installs: Object<string, string>}} plan - from aptInstallPlan
  * @param {{isArcane: boolean, fluxdServiceName: string}} node
- * @returns {{stop: string[][], start: string[][]}} systemctl arguments
+ * @returns {{stop: string[][], start: string[][], answers: string[]}} systemctl
+ *   arguments, and the daemons that answer after the start
  */
 function updateServices(plan, { isArcane, fluxdServiceName }) {
   const fluxbench = isArcane && Boolean(plan.installs.fluxbench);
   const stop = [['stop', fluxdServiceName]];
   const start = [];
+  const answers = ['fluxd'];
   if (fluxbench) {
     stop.push(['stop', 'fluxbenchd.service']);
     start.push(['start', 'fluxbenchd.service'], ['start', '--no-block', 'fluxos.service']);
+    answers.push('fluxbench', 'FluxOS');
+  } else if (!isArcane) {
+    answers.push('fluxbench');
   }
   start.push(['start', '--no-block', fluxdServiceName]);
 
-  return { stop, start };
+  return { stop, start, answers };
 }
 
-module.exports = { simulateInstallCommand, aptInstallPlan, updateServices };
+/**
+ * Stops the services an install needs stopped, installs, starts them again whatever the install
+ * did, and returns once every daemon the update stopped answers, or the wait runs out. An install
+ * that failed is thrown after the wait.
+ * @param {object} options
+ * @param {{stop: string[][], start: string[][], answers: string[]}} options.services - from
+ *   updateServices
+ * @param {(steps: string[][]) => Promise<void>} options.systemctl
+ * @param {() => Promise<void>} options.install
+ * @param {Object<string, () => Promise<boolean>>} options.answers - Whether each daemon answers,
+ *   by the names in `services.answers`.
+ * @param {(answers: () => Promise<boolean>) => Promise<{answered: boolean, waitedMs: number}>}
+ *   options.wait - Asks `answers` until it resolves true or the wait runs out.
+ * @returns {Promise<{answered: boolean, waitedMs: number, silent: string[]}>} `silent` names the
+ *   daemons that had not answered when the wait ended.
+ */
+async function updateDaemons({ services, systemctl, install, answers, wait }) {
+  let failure;
+  try {
+    await systemctl(services.stop);
+    await install();
+  } catch (error) {
+    failure = error;
+  } finally {
+    await systemctl(services.start);
+  }
+  let silent = services.answers;
+  const { answered, waitedMs } = await wait(async () => {
+    const results = await Promise.all(silent.map((name) => answers[name]()));
+    silent = silent.filter((_, i) => !results[i]);
+    return silent.length === 0;
+  });
+  if (failure) throw failure;
+
+  return { answered, waitedMs, silent };
+}
+
+module.exports = { simulateInstallCommand, aptInstallPlan, updateServices, updateDaemons };
