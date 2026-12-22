@@ -1,7 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('node:path');
 
 const { checkFluxOs } = require('../fluxos_update_check');
+const updateHold = require('../update_hold');
 
 const MATCH = { state: 'match' };
 const MISMATCH = { state: 'mismatch', reason: '1 missing (node_modules/axios)' };
@@ -197,4 +201,22 @@ test('packages are left alone when they match, cannot be compared, or the commit
   options.git.head = async () => null;
   await checkFluxOs(options);
   assert.deepStrictEqual(acts(), [], 'unread');
+});
+
+test('an update and a package repair that both fail are each tried once in the hold', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'update-check-test-')), 'hold.json');
+  const { options, acts, calls } = node({
+    modules: () => MISMATCH,
+    heldUntil: (commit) => updateHold.heldUntil(file, commit),
+  });
+  options.install = async (commit) => {
+    calls.push(`install ${commit}`);
+    updateHold.recordOutcome(file, commit, 'not-answering');
+    return { outcome: 'not-answering' };
+  };
+  for (let check = 0; check < 5; check += 1) await checkFluxOs(options);
+  assert.deepStrictEqual(
+    acts().filter((act) => act.startsWith('install')),
+    ['install new', 'install old'],
+  );
 });
