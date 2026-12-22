@@ -8,10 +8,11 @@
  * beside the checkout so the renames stay on one filesystem and never show in its git status.
  *
  * A checkout with commits of its own, a commit whose package.json names no version, or a
- * staging install that fails or times out, leaves FluxOS untouched. A FluxOS that answered
- * before the update and does not answer with the new version in time is rolled back: the checkout returns to its commit,
- * the previous `node_modules` is renamed back, and the old version is started. Nothing is moved
- * unless the stop succeeded, and whatever fails while FluxOS is stopped, it is started again.
+ * staging install that fails or times out, leaves FluxOS untouched. A new version that does not
+ * answer in time is rolled back: the checkout returns to its commit, the previous `node_modules`
+ * is renamed back, and the previous version is started and waited for the same way. Nothing is
+ * moved unless the stop succeeded, and whatever fails while FluxOS is stopped, it is started
+ * again.
  */
 
 const fs = require('fs');
