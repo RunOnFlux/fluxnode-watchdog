@@ -163,7 +163,7 @@ test('updates: FluxOS is stopped only after staging, and runs the new code and m
       return true;
     },
   });
-  assert.deepStrictEqual(result, { outcome: 'updated' });
+  assert.deepStrictEqual(result, { outcome: 'updated', version: '2.0.0' });
   assert.deepStrictEqual(events, ['stop', 'start', 'answers 2.0.0']);
   assert.strictEqual(git(root, 'rev-parse', 'HEAD'), commit);
   assert.strictEqual(marker(root), '2.0.0');
@@ -514,7 +514,7 @@ test('an update to the commit the checkout is on reinstalls its packages', async
       return true;
     },
   });
-  assert.deepStrictEqual(result, { outcome: 'updated' });
+  assert.deepStrictEqual(result, { outcome: 'updated', version: '1.0.0' });
   assert.deepStrictEqual(events, ['stop', 'start', 'answers 1.0.0']);
   assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
   assert.strictEqual(marker(root), '1.0.0');

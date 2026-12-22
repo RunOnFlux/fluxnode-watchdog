@@ -226,7 +226,8 @@ async function checkoutCommit(fluxOsRootDir, commit) {
  * @param {number} [options.stageTimeoutMs]
  * @returns {Promise<{outcome: 'updated'|'not-fast-forward'|'not-staged'|'checkout-failed'|
  *   'not-stopped'|'not-answering'|'rolled-back'|'rollback-failed',
- *   reason?: string, output?: string}>}
+ *   version?: string, reason?: string, output?: string}>} `version` is the one an `updated`
+ *   FluxOS answered with.
  */
 async function updateFluxOs({
   fluxOsRootDir,
@@ -303,7 +304,7 @@ async function updateFluxOs({
 
   if (await answersWith(version)) {
     fs.rmSync(previousDirFor(fluxOsRootDir), { recursive: true, force: true });
-    return { outcome: 'updated' };
+    return { outcome: 'updated', version };
   }
   // The previous modules go back only with the previous code: a checkout that cannot be
   // reset keeps the new modules its code needs.

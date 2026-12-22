@@ -22,11 +22,13 @@ const { compareVersions } = require('./versions');
  * @param {(commit: string) => (number|null)} options.heldUntil - When a commit's hold ends.
  * @param {(commit: string) => void} options.hold - Holds a commit whose package repair left the
  *   packages unlike the lock, so FluxOS is not stopped for it again at every check.
- * @param {(commit: string) => Promise<{outcome: string}>} options.install - Updates FluxOS to
- *   the commit, packages first.
+ * @param {(commit: string) => Promise<{outcome: string, version?: string}>} options.install -
+ *   Updates FluxOS to the commit, packages first; `version` is the one installed.
  * @param {() => {state: 'match'|'mismatch'|'unknown', reason?: string}} options.modules - The
  *   installed packages against the checkout's lock.
- * @param {(version: string) => Promise<void>} options.announce - Tells the operator of a release.
+ * @param {(version: string) => Promise<void>} options.announce - Tells the operator of the
+ *   release installed: a new x.y.0. A patch, or a commit that leaves the version as it was, is
+ *   installed quietly.
  * @param {(message: string) => void} [options.log]
  * @returns {Promise<void>}
  */
@@ -75,7 +77,10 @@ async function checkFluxOs({
       log(`Installing FluxOS ${target} dependencies beside the running one`);
       const result = await install(target);
       if (result.outcome === 'updated') {
-        if (remoteVersion.endsWith('.0')) await announce(remoteVersion);
+        const { version } = result;
+        if (version.endsWith('.0') && compareVersions(version, localVersion) > 0) {
+          await announce(version);
+        }
         log('Update successfully.');
       }
     }

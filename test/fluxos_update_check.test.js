@@ -25,7 +25,7 @@ function node(overrides = {}) {
     hold: (commit) => calls.push(`hold ${commit}`),
     install: async (commit) => {
       calls.push(`install ${commit}`);
-      return { outcome: 'updated' };
+      return { outcome: 'updated', version: '8.26.0' };
     },
     modules: () => MATCH,
     announce: async (version) => {
@@ -48,10 +48,37 @@ test('a newer release is installed and announced', async () => {
   assert.ok(calls.includes('Update successfully.'));
 });
 
+// A node() whose install ends at `version`.
+function nodeInstalling(version, overrides) {
+  const made = node(overrides);
+  made.options.install = async (commit) => {
+    made.calls.push(`install ${commit}`);
+    return { outcome: 'updated', version };
+  };
+  return made;
+}
+
 test('a patch release is installed and not announced', async () => {
-  const { options, acts } = node({ remoteVersion: '8.26.1' });
+  const { options, acts } = nodeInstalling('8.26.1', { remoteVersion: '8.26.1' });
   await checkFluxOs(options);
   assert.deepStrictEqual(acts(), ['fetch', 'install new']);
+});
+
+test('the version announced is the one installed, not the one released', async () => {
+  const newer = nodeInstalling('8.27.0', { remoteVersion: '8.26.1' });
+  await checkFluxOs(newer.options);
+  assert.deepStrictEqual(newer.acts(), ['fetch', 'install new', 'announce 8.27.0']);
+
+  const patch = nodeInstalling('8.26.1', { remoteVersion: '8.26.0' });
+  await checkFluxOs(patch.options);
+  assert.deepStrictEqual(patch.acts(), ['fetch', 'install new']);
+});
+
+test('a commit that leaves the version as it was is installed and not announced', async () => {
+  const { options, acts, calls } = nodeInstalling('8.25.0');
+  await checkFluxOs(options);
+  assert.deepStrictEqual(acts(), ['fetch', 'install new']);
+  assert.ok(calls.includes('Update successfully.'));
 });
 
 test('an update that did not end updated is not announced', async () => {
