@@ -12,6 +12,7 @@ const { fluxdState, fluxdUnitChanging } = require('./fluxd_state');
 const { fluxdStartReport } = require('./fluxd_start_report');
 const { waitForFluxOs } = require('./fluxos_ready');
 const { fluxosUnitStarting } = require('./fluxos_state');
+const { enabledFluxbenchInstance } = require('./fluxbench_unit');
 const { bandwidthReport } = require('./bandwidth_report');
 const { compareVersions } = require('./versions');
 const { ensureImageOnlyPin } = require('./apt_pin');
@@ -205,6 +206,20 @@ function benchStatusCli() {
   return fs.existsSync(FLUXBENCH_STATUS_SOCKET)
     ? `${bench_cli} -rpcunixsocket=${FLUXBENCH_STATUS_SOCKET}`
     : bench_cli;
+}
+
+/**
+ * The fluxbenchd@<account>.service instance enabled on this legacy node, or ''.
+ * @returns {Promise<string>}
+ */
+async function legacyFluxbenchUnit() {
+  return enabledFluxbenchInstance(
+    await runCommand('systemctl', {
+      params: ['show', '-p', 'Id', '-p', 'UnitFileState', 'fluxbenchd@*.service'],
+      timeout: 30000,
+      logError: false,
+    }),
+  );
 }
 let tire_name;
 let config;
@@ -1293,8 +1308,6 @@ async function flux_check() {
   activesince = undefined;
   lastpaid = undefined;
 
-  const fluxbenchServiceName = isArcane ? 'fluxbenchd.service' : 'zelcash.service';
-
   // --no-block: fluxos is a notify unit, so its start returns only once FluxOS
   // and every unit it is ordered after have reported ready.
   const fluxOsRestartCmd = isArcane
@@ -1567,10 +1580,11 @@ async function flux_check() {
     }
 
     if (typeof action == 'undefined' || action == '1') {
+      const fluxbenchUnit = isArcane ? '' : await legacyFluxbenchUnit();
       if (isArcane) {
         // fluxos.service requires fluxbenchd.service, so FluxOS is down whenever
         // fluxbenchd has been stopped, and starting fluxbenchd does not start it.
-        await runShellCommand(`systemctl restart ${fluxbenchServiceName}`, {
+        await runShellCommand('systemctl restart fluxbenchd.service', {
           runAsRoot: true,
           timeout: 30000,
         });
@@ -1578,14 +1592,20 @@ async function flux_check() {
           runAsRoot: true,
           timeout: 30000,
         });
+      } else if (fluxbenchUnit) {
+        await runCommand('systemctl', {
+          params: ['restart', fluxbenchUnit],
+          runAsRoot: true,
+          timeout: 30000,
+        });
       } else {
-        await runShellCommand(`systemctl stop ${fluxbenchServiceName}`, {
+        await runShellCommand(`systemctl stop ${fluxdServiceName}`, {
           runAsRoot: true,
           timeout: 30000,
         });
         await sleep(2 * 1_000);
         await runShellCommand('fuser -k 16125/tcp', { runAsRoot: true, timeout: 30000 });
-        await runShellCommand(`systemctl start ${fluxbenchServiceName}`, {
+        await runShellCommand(`systemctl start ${fluxdServiceName}`, {
           runAsRoot: true,
           timeout: 30000,
         });
