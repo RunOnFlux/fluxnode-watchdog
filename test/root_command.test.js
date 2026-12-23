@@ -1,8 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { execFile, execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('node:path');
+const { execFile } = require('child_process');
 
 const { rootArgs, GRACE_S } = require('../root_command');
+const { lifeline } = require('./lifeline');
 
 test('a root command runs under timeout, its limit in whole seconds', () => {
   assert.deepStrictEqual(rootArgs(['systemctl', 'restart', 'zelcash'], 30000), [
@@ -30,23 +34,17 @@ function runUnderTimeout(script, timeoutMs) {
   });
 }
 
-function running(pattern) {
-  try {
-    return execFileSync('pgrep', ['-f', pattern], { encoding: 'utf8' }).trim();
-  } catch {
-    return '';
-  }
-}
-
-test('a command past its limit is stopped with the processes it started', async () => {
-  const marker = `sleep ${30 + Math.floor(Math.random() * 1000)}.5`;
-  const started = Date.now();
-  const { code } = await runUnderTimeout(`${marker} & wait`, 1000);
-  assert.strictEqual(code, 124);
-  assert.ok(Date.now() - started < 5000, 'stopped at the limit');
-  await new Promise((r) => setTimeout(r, 300));
-  assert.strictEqual(running(marker), '', 'the process the command started still runs');
-});
+// The child would run for 30 s: the test ends in time only when it was stopped.
+test(
+  'a command past its limit is stopped with the processes it started',
+  { timeout: 10000 },
+  async () => {
+    const { file, dead } = lifeline(fs.mkdtempSync(path.join(os.tmpdir(), 'root-command-test-')));
+    const { code } = await runUnderTimeout(`exec 9>${file}; sleep 30 & wait`, 1000);
+    assert.strictEqual(code, 124);
+    await dead;
+  },
+);
 
 test("a command's own exit status and output pass through", async () => {
   const { code, stdout } = await runUnderTimeout('echo ok; exit 3', 10000);

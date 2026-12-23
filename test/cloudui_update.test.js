@@ -10,19 +10,14 @@ const {
   failureReason,
   CLOUDUI_UPDATE_TIMEOUT_MS,
 } = require('../cloudui_update');
+const { lifeline } = require('./lifeline');
+
+// Each stray would run on: a test ends in time only when the stray was killed.
+const strayTest = { timeout: 10000 };
 
 function tempDirs() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudui-update-test-'));
   return { base, scratchDir: path.join(base, 'scratch') };
-}
-
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 test('runs the update with TMPDIR set to the scratch directory', async () => {
@@ -53,29 +48,30 @@ test('removes what a previous run left before starting', async () => {
   assert.match(result.output, new RegExp(`dir:${scratchDir}\\s+end`));
 });
 
-test('a timeout kills every process the update started and removes its files', async () => {
-  const { base, scratchDir } = tempDirs();
-  const pidFile = path.join(base, 'download.pid');
-  const result = await runCloudUiUpdate({
-    fluxOsRootDir: base,
-    apiBaseUrl: 'https://api.github.com',
-    scratchDir,
-    timeoutMs: 500,
-    command: [
-      'sh',
-      '-c',
-      `d=$(mktemp -d); (while :; do date >> "$d/dist.tar.gz"; sleep 0.05; done) & echo $! > ${pidFile}; wait`,
-    ],
-  });
-  assert.strictEqual(result.ok, false);
-  assert.strictEqual(result.timedOut, true);
-  assert.strictEqual(failureReason(result), 'timed out after 500 milliseconds');
-  const downloadPid = Number(fs.readFileSync(pidFile, 'utf8'));
-  assert.ok(downloadPid > 0);
-  await new Promise((r) => setTimeout(r, 200));
-  assert.strictEqual(alive(downloadPid), false);
-  assert.strictEqual(fs.existsSync(scratchDir), false);
-});
+test(
+  'a timeout kills every process the update started and removes its files',
+  strayTest,
+  async () => {
+    const { base, scratchDir } = tempDirs();
+    const { file, dead } = lifeline(base);
+    const result = await runCloudUiUpdate({
+      fluxOsRootDir: base,
+      apiBaseUrl: 'https://api.github.com',
+      scratchDir,
+      timeoutMs: 500,
+      command: [
+        'sh',
+        '-c',
+        `exec 9>${file}; d=$(mktemp -d); (while :; do date >> "$d/dist.tar.gz"; sleep 0.05; done) & wait`,
+      ],
+    });
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.timedOut, true);
+    assert.strictEqual(failureReason(result), 'timed out after 500 milliseconds');
+    await dead;
+    assert.strictEqual(fs.existsSync(scratchDir), false);
+  },
+);
 
 test('a timeout lets the update remove its own files before the group is killed', async () => {
   const { base, scratchDir } = tempDirs();
@@ -95,53 +91,37 @@ test('a timeout lets the update remove its own files before the group is killed'
   assert.strictEqual(fs.existsSync(leftover), false);
 });
 
-test('a timeout kills an update that ignores SIGTERM once the grace period has passed', async () => {
-  const { base, scratchDir } = tempDirs();
-  const pidFile = path.join(base, 'update.pid');
-  const started = Date.now();
-  const update = runCloudUiUpdate({
-    fluxOsRootDir: base,
-    apiBaseUrl: 'https://api.github.com',
-    scratchDir,
-    timeoutMs: 300,
-    graceMs: 300,
-    command: ['sh', '-c', `trap "" TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`],
-  });
-  let deadline;
-  try {
-    // An update that is never killed would never settle; the deadline fails the test instead.
-    const result = await Promise.race([
-      update,
-      new Promise((resolve) => {
-        deadline = setTimeout(() => resolve(null), 3000);
-      }),
-    ]);
-    assert.ok(result, 'the update was still running 3 s after it started');
+test(
+  'a timeout kills an update that ignores SIGTERM once the grace period has passed',
+  strayTest,
+  async () => {
+    const { base, scratchDir } = tempDirs();
+    const started = Date.now();
+    const result = await runCloudUiUpdate({
+      fluxOsRootDir: base,
+      apiBaseUrl: 'https://api.github.com',
+      scratchDir,
+      timeoutMs: 300,
+      graceMs: 300,
+      command: ['sh', '-c', 'trap "" TERM; while :; do sleep 0.05; done'],
+    });
     assert.strictEqual(result.timedOut, true);
     assert.strictEqual(result.signal, 'SIGKILL');
     assert.ok(Date.now() - started >= 600);
-    assert.strictEqual(alive(Number(fs.readFileSync(pidFile, 'utf8'))), false);
-  } finally {
-    clearTimeout(deadline);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-    if (alive(pid)) process.kill(-pid, 'SIGKILL');
-  }
-});
+  },
+);
 
-test('stops a process the update left running after it exited', async () => {
+test('stops a process the update left running after it exited', strayTest, async () => {
   const { base, scratchDir } = tempDirs();
-  const pidFile = path.join(base, 'straggler.pid');
+  const { file, dead } = lifeline(base);
   const result = await runCloudUiUpdate({
     fluxOsRootDir: base,
     apiBaseUrl: 'https://api.github.com',
     scratchDir,
-    command: ['sh', '-c', `sleep 30 >/dev/null 2>&1 & echo $! > ${pidFile}`],
+    command: ['sh', '-c', `exec 9>${file}; sleep 30 >/dev/null 2>&1 &`],
   });
   assert.strictEqual(result.ok, true);
-  const stragglerPid = Number(fs.readFileSync(pidFile, 'utf8'));
-  assert.ok(stragglerPid > 0);
-  await new Promise((r) => setTimeout(r, 200));
-  assert.strictEqual(alive(stragglerPid), false);
+  await dead;
 });
 
 test('reports a failed update and still removes its files', async () => {

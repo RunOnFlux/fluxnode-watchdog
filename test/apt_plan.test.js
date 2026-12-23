@@ -1,7 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { simulateInstallCommand, aptInstallPlan, updateServices } = require('../apt_plan');
+const {
+  simulateInstallCommand,
+  aptInstallPlan,
+  updateServices,
+  updateDaemons,
+} = require('../apt_plan');
+const { createMaintenance, healthCheck } = require('../schedule');
+const { waitForFluxOs } = require('../fluxos_ready');
 
 // apt-get -s output captured from apt on Ubuntu 26.04, a local repository and
 // an installed flux 9.1.0 and fluxbench 6.3.1.
@@ -110,6 +117,7 @@ test('on ArcaneOS an install of flux alone restarts fluxd only', () => {
   assert.deepStrictEqual(updateServices(aptInstallPlan(ok(FLUX_ALONE), ['flux']), ARCANE), {
     stop: [['stop', 'fluxd.service']],
     start: [['start', '--no-block', 'fluxd.service']],
+    answers: ['fluxd'],
   });
 });
 
@@ -127,6 +135,7 @@ test('on ArcaneOS an install that upgrades fluxbench restarts fluxbenchd and sta
           ['start', '--no-block', 'fluxos.service'],
           ['start', '--no-block', 'fluxd.service'],
         ],
+        answers: ['fluxd', 'fluxbench', 'FluxOS'],
       },
       pkgs.join(' '),
     );
@@ -145,10 +154,134 @@ test("on a legacy node every install restarts fluxd's service only", () => {
       {
         stop: [['stop', 'zelcash.service']],
         start: [['start', '--no-block', 'zelcash.service']],
+        answers: ['fluxd', 'fluxbench'],
       },
       pkgs.join(' '),
     );
   }
+});
+
+// A daemon that refuses `refusals` asks, then answers.
+function daemon(refusals) {
+  let asked = 0;
+  const answers = async () => {
+    asked += 1;
+    return asked > refusals;
+  };
+  answers.asked = () => asked;
+  return answers;
+}
+
+const SERVICES = {
+  stop: [['stop', 'fluxd.service']],
+  start: [['start', '--no-block', 'fluxd.service']],
+  answers: ['fluxd'],
+};
+
+// waitForFluxOs on a clock that only its own waits move.
+const waitUpTo = (maxWaitMs) => (answers) => {
+  let clock = 0;
+  return waitForFluxOs(answers, {
+    maxWaitMs,
+    pollMs: 5,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+  });
+};
+
+test('a daemon update stops, installs, starts, and is over once every daemon it stopped answers', async () => {
+  const steps = [];
+  const fluxd = daemon(2);
+  const fluxbench = daemon(0);
+  const result = await updateDaemons({
+    services: { ...SERVICES, answers: ['fluxd', 'fluxbench'] },
+    systemctl: async (calls) => steps.push(...calls.map((c) => c.join(' '))),
+    install: async () => steps.push('install'),
+    answers: { fluxd, fluxbench },
+    wait: waitUpTo(1000),
+  });
+  assert.deepStrictEqual(steps, [
+    'stop fluxd.service',
+    'install',
+    'start --no-block fluxd.service',
+  ]);
+  assert.strictEqual(result.answered, true);
+  assert.deepStrictEqual(result.silent, []);
+  assert.strictEqual(fluxd.asked(), 3);
+  assert.strictEqual(fluxbench.asked(), 1, 'a daemon that answered is not asked again');
+});
+
+test('no health check runs while a started fluxd has not answered', async () => {
+  const maintenance = createMaintenance();
+  const logs = [];
+  let checks = 0;
+  const asked = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const fluxd = () => {
+    asked.resolve();
+    return answer.promise;
+  };
+  const update = maintenance.during('Fluxd', () =>
+    updateDaemons({
+      services: SERVICES,
+      systemctl: async () => {},
+      install: async () => {},
+      answers: { fluxd },
+      wait: waitUpTo(1000),
+    }),
+  );
+  await asked.promise;
+  await healthCheck({
+    maintenance,
+    check: async () => {
+      checks += 1;
+    },
+    log: (line) => logs.push(line),
+  });
+  assert.strictEqual(checks, 0);
+  assert.deepStrictEqual(logs, ['Watchdog checking skipped: Fluxd update in progress']);
+  answer.resolve(true);
+  assert.strictEqual((await update).answered, true);
+  await healthCheck({
+    maintenance,
+    check: async () => {
+      checks += 1;
+    },
+  });
+  assert.strictEqual(checks, 1);
+});
+
+test('a daemon that never answers ends the update when the wait runs out, named', async () => {
+  const result = await updateDaemons({
+    services: { ...SERVICES, answers: ['fluxd', 'fluxbench'] },
+    systemctl: async () => {},
+    install: async () => {},
+    answers: { fluxd: async () => false, fluxbench: async () => true },
+    wait: waitUpTo(20),
+  });
+  assert.strictEqual(result.answered, false);
+  assert.deepStrictEqual(result.silent, ['fluxd']);
+});
+
+test('a failed install still starts the services and waits for them, then fails', async () => {
+  const steps = [];
+  const fluxd = daemon(1);
+  await assert.rejects(
+    updateDaemons({
+      services: SERVICES,
+      systemctl: async (calls) => steps.push(...calls.map((c) => c.join(' '))),
+      install: async () => {
+        throw new Error('apt failed');
+      },
+      answers: { fluxd },
+      wait: waitUpTo(1000),
+    }),
+    /apt failed/,
+  );
+  assert.deepStrictEqual(steps, ['stop fluxd.service', 'start --no-block fluxd.service']);
+  assert.strictEqual(fluxd.asked(), 2);
 });
 
 test("the simulation runs in the C locale, so apt's messages are read the same on every node", () => {

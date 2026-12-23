@@ -4,7 +4,8 @@
  * A timeout sends the group SIGTERM, so the command can remove its own files, and SIGKILL
  * once the grace period has passed: signalling only the first process leaves its children
  * (npm's installs, a download) running on their own. Anything the command leaves running in
- * its group is stopped once it exits.
+ * its group is stopped once it exits, or after a timeout once what still holds its output has
+ * exited.
  */
 
 const { spawn } = require('child_process');
@@ -88,7 +89,10 @@ function runProcessGroup({
     child.on('exit', () => {
       if (!timedOut) signalGroup(child.pid, 'SIGKILL');
     });
-    child.on('close', finish);
+    child.on('close', (code, signal) => {
+      if (timedOut) signalGroup(child.pid, 'SIGKILL');
+      finish(code, signal);
+    });
   });
 }
 
