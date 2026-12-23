@@ -14,6 +14,7 @@ const { waitForFluxOs } = require('./fluxos_ready');
 const { fluxosUnitStarting } = require('./fluxos_state');
 const { bandwidthReport } = require('./bandwidth_report');
 const { compareVersions } = require('./versions');
+const { ensureImageOnlyPin } = require('./apt_pin');
 const { isSet, telegramAlerts, discordPayload, sendDiscord, sendTelegram } = require('./alerts');
 const {
   simulateInstallCommand,
@@ -1182,8 +1183,12 @@ async function auto_update() {
       announce: announceFluxbenchUpdate,
     },
   ];
+  // An ArcaneOS image takes no fluxd or fluxbench release through apt while the pin that keeps
+  // the image-only releases off it is missing.
+  const pinned = !isArcane || ensureImageOnlyPin();
+  if (!pinned) console.log('Flux daemon and Fluxbench are not updated: the apt pin is missing.');
   const updates = [];
-  for (const daemon of daemonPackages.filter((d) => d.enabled)) {
+  for (const daemon of daemonPackages.filter((d) => d.enabled && pinned)) {
     const versions = await aptVersions(daemon.pkg);
     console.log(`${daemon.name} current: ${versions.candidate} installed: ${versions.installed}`);
     if (!versions.upgrade) continue;
@@ -2338,6 +2343,10 @@ async function main() {
     console.error('Watchdog will continue without Arcane checks');
     // Don't exit - watchdog should keep running
   }
+
+  // fluxnode-watchdog runs on ArcaneOS only in images that install fluxd and fluxbench through
+  // apt; the pin is in place before the first update check.
+  if (isArcane) ensureImageOnlyPin();
 
   await holdForFluxOs();
 
