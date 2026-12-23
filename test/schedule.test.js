@@ -9,8 +9,6 @@ const {
   nextUpdateDelay,
 } = require('../schedule');
 
-const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-
 test('maintenance is held during the work, and released after it, thrown or not', async () => {
   const maintenance = createMaintenance();
   assert.strictEqual(maintenance.holder(), null);
@@ -45,19 +43,19 @@ test('the health check takes no action while maintenance is held', async () => {
 test('maintenance that starts during a running check waits for the check to end', async () => {
   const maintenance = createMaintenance();
   const events = [];
+  const acting = Promise.withResolvers();
   const check = healthCheck({
     maintenance,
     check: async () => {
-      await tick(20);
+      await acting.promise;
       events.push('check acts');
     },
   });
-  await tick(5);
-  await maintenance.during('Fluxd', async () => {
+  const update = maintenance.during('Fluxd', async () => {
     events.push('fluxd stopped');
-    await tick(10);
   });
-  await check;
+  acting.resolve();
+  await Promise.all([check, update]);
   assert.deepStrictEqual(events, ['check acts', 'fluxd stopped']);
 });
 
@@ -65,15 +63,15 @@ test('a check does not start while maintenance waits for a running check', async
   const maintenance = createMaintenance();
   const logs = [];
   let checks = 0;
+  const acting = Promise.withResolvers();
   const first = healthCheck({
     maintenance,
     check: async () => {
       checks += 1;
-      await tick(20);
+      await acting.promise;
     },
   });
-  await tick(5);
-  const update = maintenance.during('Fluxd', () => tick(5));
+  const update = maintenance.during('Fluxd', async () => {});
   await healthCheck({
     maintenance,
     check: async () => {
@@ -81,6 +79,7 @@ test('a check does not start while maintenance waits for a running check', async
     },
     log: (line) => logs.push(line),
   });
+  acting.resolve();
   await Promise.all([first, update]);
   assert.strictEqual(checks, 1);
   assert.deepStrictEqual(logs, ['Watchdog checking skipped: Fluxd update in progress']);
@@ -88,16 +87,14 @@ test('a check does not start while maintenance waits for a running check', async
 
 test('a check that throws still lets maintenance start', async () => {
   const maintenance = createMaintenance();
-  const failed = healthCheck({
-    maintenance,
-    check: async () => {
-      await tick(5);
-      throw new Error('check failed');
-    },
-  });
-  await tick(1);
+  const acting = Promise.withResolvers();
+  const failed = assert.rejects(
+    healthCheck({ maintenance, check: () => acting.promise }),
+    /check failed/,
+  );
   const ran = maintenance.during('FluxOS', async () => 'updated');
-  await assert.rejects(failed, /check failed/);
+  acting.reject(new Error('check failed'));
+  await failed;
   assert.strictEqual(await ran, 'updated');
 });
 
@@ -132,7 +129,9 @@ test('a loop waits first, never overlaps its own job, and carries on after a thr
       running += 1;
       overlapped ||= running > 1;
       runs += 1;
-      await tick(2);
+      // Ends in a later turn of the event loop than `wait` does: a loop that did not wait for
+      // its job would start the next one first.
+      await new Promise((resolve) => setImmediate(resolve));
       running -= 1;
       if (runs === 2) throw new Error('boom');
       return { run: runs };
@@ -144,7 +143,6 @@ test('a loop waits first, never overlaps its own job, and carries on after a thr
     },
     wait: async (ms) => {
       waits.push(ms);
-      await tick(1);
     },
     log: (line) => logs.push(line.split('\n')[0]),
     stopped: () => runs >= 3,
@@ -158,25 +156,35 @@ test('a loop waits first, never overlaps its own job, and carries on after a thr
 test('the health check runs while an update is in its long part, and acts again after it', async () => {
   const maintenance = createMaintenance();
   const events = [];
+  const installing = Promise.withResolvers();
+  const installed = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const answered = Promise.withResolvers();
   let updateDone = false;
   const update = runLoop({
     name: 'Update check',
     job: async () => {
       events.push('install');
-      await tick(30);
+      installing.resolve();
+      await installed.promise;
       await maintenance.during('FluxOS', async () => {
         events.push('stopped');
-        await tick(30);
+        stopped.resolve();
+        await answered.promise;
       });
       events.push('answered');
       updateDone = true;
     },
     firstDelayMs: 0,
     delayMs: () => 0,
-    wait: tick,
+    wait: async () => {},
     stopped: () => updateDone,
   });
-  let healthRuns = 0;
+
+  // The health loop's wait ends when the test says so, and `idle` once the loop waits again.
+  let due;
+  let idle;
+  let healthDone = false;
   const health = runLoop({
     name: 'Health check',
     job: () =>
@@ -185,20 +193,39 @@ test('the health check runs while an update is in its long part, and acts again 
         check: async () => events.push('health check'),
         log: () => events.push('health skipped'),
       }),
-    firstDelayMs: 5,
-    delayMs: () => 5,
-    wait: tick,
-    stopped: () => {
-      healthRuns += 1;
-      return healthRuns > 20;
+    firstDelayMs: 0,
+    delayMs: () => 0,
+    wait: () => {
+      due = Promise.withResolvers();
+      idle?.resolve();
+      return due.promise;
     },
+    stopped: () => healthDone,
   });
-  await Promise.all([update, health]);
-  const between = (from, to) => events.slice(events.indexOf(from) + 1, events.indexOf(to));
-  assert.ok(between('install', 'stopped').includes('health check'), events.join(','));
-  assert.ok(!between('stopped', 'answered').includes('health check'), events.join(','));
-  assert.ok(between('stopped', 'answered').includes('health skipped'), events.join(','));
-  assert.ok(events.slice(events.indexOf('answered')).includes('health check'), events.join(','));
+  const nextHealthCheck = async () => {
+    idle = Promise.withResolvers();
+    due.resolve();
+    await idle.promise;
+  };
+
+  await installing.promise;
+  await nextHealthCheck();
+  installed.resolve();
+  await stopped.promise;
+  await nextHealthCheck();
+  answered.resolve();
+  await update;
+  healthDone = true;
+  due.resolve();
+  await health;
+  assert.deepStrictEqual(events, [
+    'install',
+    'health check',
+    'stopped',
+    'health skipped',
+    'answered',
+    'health check',
+  ]);
 });
 
 test('a check that reached GitHub waits the interval; one that did not is retried sooner', () => {
