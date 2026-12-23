@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { fluxdState } = require('../fluxd_state');
+const { fluxdState, fluxdUnitChanging } = require('../fluxd_state');
 
 // flux-cli's output for a fluxd in each state, as it prints it.
 const warmup = (phase) => ({ stdout: '', stderr: `error code: -28\nerror message:\n${phase}\n` });
@@ -44,4 +44,17 @@ test('an RPC error other than -28 means fluxd is dead', () => {
     }),
     { state: 'dead' },
   );
+});
+
+test('a unit with a systemd job is being stopped, started or restarted', () => {
+  assert.strictEqual(fluxdUnitChanging({ stdout: 'Job=10562706\n' }), true);
+});
+
+test('a unit without a job is not, whether it runs, crashed or waits for its own restart', () => {
+  assert.strictEqual(fluxdUnitChanging({ stdout: 'Job=\n' }), false);
+});
+
+test('a systemd that did not answer says nothing is under way', () => {
+  assert.strictEqual(fluxdUnitChanging({ stdout: '' }), false);
+  assert.strictEqual(fluxdUnitChanging(), false);
 });

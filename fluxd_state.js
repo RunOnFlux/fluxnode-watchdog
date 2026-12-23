@@ -22,4 +22,16 @@ function fluxdState({ stdout = '', stderr = '' } = {}) {
   return { state: 'dead' };
 }
 
-module.exports = { fluxdState };
+/**
+ * Whether fluxd's unit is being stopped, started or restarted by anyone: systemd holds a job
+ * for it until that is done. A fluxd that crashed has none, nor has one waiting for systemd's
+ * own restart.
+ *
+ * @param {{stdout?: string}} result - `systemctl show <fluxd's unit> -p Job` output.
+ * @returns {boolean}
+ */
+function fluxdUnitChanging({ stdout = '' } = {}) {
+  return /^Job=\S/m.test(stdout);
+}
+
+module.exports = { fluxdState, fluxdUnitChanging };

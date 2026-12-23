@@ -8,7 +8,7 @@ const fs = require('fs');
 const fsPromises = require('fs/promises');
 const axios = require('axios');
 const path = require('node:path');
-const { fluxdState } = require('./fluxd_state');
+const { fluxdState, fluxdUnitChanging } = require('./fluxd_state');
 const { fluxdStartReport } = require('./fluxd_start_report');
 const { waitForFluxOs } = require('./fluxos_ready');
 const { fluxosUnitStarting } = require('./fluxos_state');
@@ -1448,6 +1448,18 @@ async function flux_check() {
     fluxd_state = fluxdState(blockcount);
   } catch {
     fluxd_state = { state: 'dead' };
+  }
+
+  // The next check judges what comes back.
+  if (
+    fluxd_state.state === 'dead' &&
+    fluxdUnitChanging(
+      await runShellCommand(`systemctl show ${fluxdServiceName} -p Job`, { timeout: 5000 }),
+    )
+  ) {
+    console.log('Flux daemon status = being restarted. No action taken.');
+    console.log('=================================================================');
+    return;
   }
 
   const { report: fluxd_start_report, ...fluxd_start_record } = fluxdStartReport(
