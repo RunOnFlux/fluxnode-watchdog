@@ -58,6 +58,7 @@ module.exports = {
 * KDA node monitoring and fixer
 * Logs in real time => type "pm2 monit" and select "watchdog"  
 * Log file with error events (~/watchdog/watchdog_error.log)
+* Tells the operator when the Flux team holds the node through the network policy, with each reason, where to reach the team, and a warning that the node will be taken out of service if it is not put right: when the hold starts or changes, every day while it stands, and when it ends. FluxOS publishes the hold in `/run/fluxos/teamhold.json`, which the watchdog follows
 * Discord integration
 
 ![screen5](https://raw.githubusercontent.com/RunOnFlux/fluxnode-multitool/master/image/discord1.png)

@@ -36,6 +36,7 @@ const { updateFluxOs } = require('./fluxos_install');
 const { checkFluxOs } = require('./fluxos_update_check');
 const { installedModules } = require('./installed_modules');
 const updateHold = require('./update_hold');
+const { followHoldFile, teamHoldAlert } = require('./team_hold');
 
 const execFilePromise = promisify(execFile);
 
@@ -164,6 +165,10 @@ let arcaneVersionHistory = '';
 let arcaneVersionHumanHistory = '';
 
 let sync_lock = 0;
+// The Flux team's hold as FluxOS last published it, null before it is read, and
+// what the operator was last told of it.
+let team_hold = null;
+let team_hold_told = { key: null, alertedAt: null };
 let tire_lock = 0;
 let lock_zelback = 0;
 let zelcashd_counter = 0;
@@ -2190,6 +2195,7 @@ async function flux_check() {
       log: console.log,
     });
   }
+  await tellTeamHold();
   console.log(
     '============================================================[' +
       zelbench_counter +
@@ -2348,6 +2354,11 @@ async function main() {
   // apt; the pin is in place before the first update check.
   if (isArcane) ensureImageOnlyPin();
 
+  followHoldFile((hold) => {
+    team_hold = hold;
+    tellTeamHold().catch((error) => console.error('Telling the team hold failed:', error.message));
+  });
+
   await holdForFluxOs();
 
   try {
@@ -2357,6 +2368,43 @@ async function main() {
   }
 
   startLoops();
+}
+
+/**
+ * Tells the operator of the Flux team's hold on this node, as last read: when it
+ * starts or changes, every day while it stands, and when it ends. Called when the
+ * hold file changes, and by each health check for the daily reminder.
+ */
+async function tellTeamHold() {
+  const { alert, text, last } = teamHoldAlert(team_hold_told, team_hold, Date.now());
+  team_hold_told = last;
+  if (alert === 'held') {
+    console.log(text);
+    await discord_hook(
+      text,
+      web_hook_url,
+      ping,
+      'Alert',
+      '#EA1414',
+      'Flux team hold',
+      'watchdog_error1.png',
+      label,
+    );
+    await send_telegram_msg('\u{1F6A8}', 'Alert \u{1F514}', 'Flux team hold: ', text, label);
+  } else if (alert === 'released') {
+    console.log(text);
+    await discord_hook(
+      text,
+      web_hook_url,
+      ping,
+      'Fix Info',
+      '#1F8B4C',
+      'Flux team hold',
+      'watchdog_fixed2.png',
+      label,
+    );
+    await send_telegram_msg('\u{1F4A1}', 'Fixed Info \u{2705}', 'Flux team hold: ', text, label);
+  }
 }
 
 async function fluxOsVersionUrl() {
