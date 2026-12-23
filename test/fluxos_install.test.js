@@ -6,6 +6,7 @@ const path = require('node:path');
 const { execFileSync } = require('child_process');
 
 const { updateFluxOs, stageModules, stageDirFor, previousDirFor } = require('../fluxos_install');
+const { lifeline } = require('./lifeline');
 
 function git(dir, ...args) {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
@@ -65,15 +66,6 @@ ${extra}
   );
 
   return { npm, log };
-}
-
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function recorder() {
@@ -192,42 +184,32 @@ test('a failed staging install leaves FluxOS running on its code and modules', a
   assert.strictEqual(fs.existsSync(stageDirFor(root)), false);
 });
 
-test('a staging timeout stops every process npm started and leaves FluxOS running', async () => {
-  const { base, root, before, commit } = checkout();
-  const pidFile = path.join(base, 'child.pid');
-  // npm's child holds the output pipe open: the update returns only once it is stopped.
-  const { npm } = fakeNpm(base, `sleep 300 & echo $! > ${pidFile}; wait`);
-  const { events, stop, start } = recorder();
-  const update = updateFluxOs({
-    fluxOsRootDir: root,
-    commit,
-    npm,
-    stageTimeoutMs: 500,
-    stop,
-    start,
-    answersWith: async () => true,
-  });
-  let deadline;
-  try {
-    const result = await Promise.race([
-      update,
-      new Promise((resolve) => {
-        deadline = setTimeout(() => resolve(null), 5000);
-      }),
-    ]);
-    assert.ok(result, "the update was still waiting on npm's child 5 s after it started");
+// npm's child would run for 30 s: the test ends in time only when it was stopped.
+test(
+  'a staging timeout stops every process npm started and leaves FluxOS running',
+  { timeout: 10000 },
+  async () => {
+    const { base, root, before, commit } = checkout();
+    const { file, dead } = lifeline(base);
+    const { npm } = fakeNpm(base, `exec 9>${file}; sleep 30 & wait`);
+    const { events, stop, start } = recorder();
+    const result = await updateFluxOs({
+      fluxOsRootDir: root,
+      commit,
+      npm,
+      stageTimeoutMs: 500,
+      stop,
+      start,
+      answersWith: async () => true,
+    });
     assert.strictEqual(result.outcome, 'not-staged');
     assert.strictEqual(result.reason, 'timed out after 500 milliseconds');
-    assert.strictEqual(alive(Number(fs.readFileSync(pidFile, 'utf8'))), false);
+    await dead;
     assert.deepStrictEqual(events, []);
     assert.strictEqual(git(root, 'rev-parse', 'HEAD'), before);
     assert.strictEqual(marker(root), '1.0.0');
-  } finally {
-    clearTimeout(deadline);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-    if (alive(pid)) process.kill(pid, 'SIGKILL');
-  }
-});
+  },
+);
 
 test('a FluxOS that does not answer with the new version is rolled back', async () => {
   const { base, root, before, commit } = checkout();
